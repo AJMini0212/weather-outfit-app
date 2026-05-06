@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+.venv
+*.egg-info/
+dist/
+build/
+
+# Flutter
+flutter/.dart_tool/
+flutter/build/
+flutter/.packages
+flutter/.flutter-plugins*
+.pub-cache/
+.pub/
+
+# Environment variables
+.env
+.env.local
+*.key
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Backend
+WeatherStyle/uploads/
+WeatherStyle/instance/
+
+# Logs
+*.log
