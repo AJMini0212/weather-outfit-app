@@ -18,17 +18,17 @@ if CLOUD_SQL_CONNECTION_NAME:
     if user_pass == DB_USER:
         # 비밀번호 없음
         DATABASE_URL = (
-            f"mysql+pymysql://{DB_USER}@localhost/{DB_NAME}"
+            f"mysql+pymysql://{DB_USER}@/{DB_NAME}"
             f"?unix_socket=/cloudsql/{CLOUD_SQL_CONNECTION_NAME}&charset=utf8mb4"
         )
     else:
         # 비밀번호 있음
         DATABASE_URL = (
-            f"mysql+pymysql://{user_pass}@localhost/{DB_NAME}"
+            f"mysql+pymysql://{user_pass}@/{DB_NAME}"
             f"?unix_socket=/cloudsql/{CLOUD_SQL_CONNECTION_NAME}&charset=utf8mb4"
         )
     engine = create_engine(DATABASE_URL, pool_pre_ping=True, pool_recycle=3600, connect_args={"charset": "utf8mb4"})
-    print(f"[DB] Cloud SQL Unix 소켓 연결: {DB_NAME}")
+    print(f"[DB] Cloud SQL Unix 소켓 연결: {DB_NAME} (socket: /cloudsql/{CLOUD_SQL_CONNECTION_NAME})")
 else:
     # 로컬 개발용 TCP 연결
     DB_HOST = os.getenv("DB_HOST", "localhost")
