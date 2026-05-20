@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.requests import Request
 from typing import Optional
 from pydantic import BaseModel
-import requests, os, uuid, json, io, random
+import requests, os, uuid, json, io, random, time
 from PIL import Image
 from google import genai
 from google.genai import types
@@ -399,7 +399,7 @@ def _get_suitable_seasons(temp: float) -> list:
 # ── 옷장 헬퍼 ────────────────────────────────────────────────────────────────
 
 def _detect_clothes_in_image(image_bytes: bytes) -> list:
-    """옷장 사진에서 옷들의 위치(바운딩 박스) 감지 및 자르기"""
+    """옷장 사진에서 옷들의 위치(바운딩 박스) 감지 (할당량 초과 시 빈 목록 반환)"""
     import time
 
     prompt = """이 옷장 사진에서 옷들을 찾아줘.
@@ -435,7 +435,11 @@ def _detect_clothes_in_image(image_bytes: bytes) -> list:
             return boxes if isinstance(boxes, list) else []
         return []
     except Exception as e:
-        print(f"[옷 감지 오류] {e}")
+        error_str = str(e)
+        if "429" in error_str or "RESOURCE_EXHAUSTED" in error_str:
+            print(f"[옷 감지] API 할당량 초과 — 원본 이미지로 저장합니다.")
+        else:
+            print(f"[옷 감지 오류] {e}")
         return []
 
 
@@ -463,7 +467,7 @@ def _crop_image_by_box(image_bytes: bytes, box: list) -> bytes:
 
 
 def _analyze_clothing_image(image_bytes: bytes, mime_type: str) -> dict:
-    """Gemini Vision으로 옷 이미지를 분석해 카테고리/색상/스타일/계절/설명 반환 (503 시 1회 재시도)"""
+    """Gemini Vision으로 옷 이미지를 분석해 카테고리/색상/스타일/계절/설명 반환 (할당량 초과 시 기본값)"""
     import time
 
     prompt = """이 옷 사진을 분석해서 아래 JSON 형식으로만 답해줘. 다른 말은 절대 하지 마.
@@ -496,6 +500,17 @@ def _analyze_clothing_image(image_bytes: bytes, mime_type: str) -> dict:
                     text = text[4:]
             return json.loads(text.strip())
         except Exception as e:
+            error_str = str(e)
+            if "429" in error_str or "RESOURCE_EXHAUSTED" in error_str:
+                print(f"[이미지 분석] API 할당량 초과 — 기본값으로 저장합니다.")
+                # 할당량 초과 시 즉시 기본값 반환
+                return {
+                    "category": "기타",
+                    "color": "알 수 없음",
+                    "style": "캐주얼",
+                    "season": "사계절",
+                    "description": "[분석 예약됨]",
+                }
             print(f"[이미지 분석 오류] 시도 {attempt + 1}/2: {e}")
             if attempt == 0:
                 time.sleep(3)  # 3초 대기 후 재시도
@@ -507,7 +522,7 @@ def _analyze_clothing_image(image_bytes: bytes, mime_type: str) -> dict:
         "color": "알 수 없음",
         "style": "캐주얼",
         "season": "사계절",
-        "description": "분석 대기 중",
+        "description": "[분석 예약됨]",
     }
 
 
@@ -520,9 +535,7 @@ def _save_image(image_bytes: bytes, filename: str, content_type: str) -> str:
         try:
             blob = gcs_bucket.blob(f"closet/{filename}")
             blob.upload_from_string(image_bytes, content_type=content_type)
-            # 메타데이터 설정 (공개 접근 허용)
-            blob.make_public()
-            # GCS 공개 URL 생성
+            # Cloud Run 이미지 서빙 엔드포인트로 리다이렉트하기 위해 GCS URL 반환
             gcs_url = f"https://storage.googleapis.com/{GCS_BUCKET_NAME}/closet/{filename}"
             print(f"[GCS] 업로드 성공: {gcs_url}")
             return gcs_url
@@ -642,7 +655,19 @@ async def upload_closet_item(
         return {
             "success": True,
             "count": len(saved_items),
-            "items": saved_items,
+            "items": [
+                {
+                    "id": item["id"],
+                    "image_url": f"/image/{item['id']}",  # 상대 경로 사용
+                    "category": item["category"],
+                    "color": item["color"],
+                    "style": item["style"],
+                    "season": item["season"],
+                    "description": item["description"],
+                    "created_at": item["created_at"],
+                }
+                for item in saved_items
+            ],
             "message": f"{len(saved_items)}개의 옷을 옷장에 추가했습니다!",
         }
 
@@ -673,7 +698,7 @@ async def upload_closet_item(
             "count": 1,
             "items": [{
                 "id": item.id,
-                "image_url": image_url,
+                "image_url": f"/image/{item.id}",  # 상대 경로 사용
                 "category": item.category,
                 "color": item.color,
                 "style": item.style,
@@ -699,7 +724,7 @@ def get_closet(
     return [
         {
             "id": item.id,
-            "image_url": item.image_path,
+            "image_url": f"/image/{item.id}",  # 상대 경로 사용
             "category": item.category,
             "color": item.color,
             "style": item.style,
@@ -709,6 +734,96 @@ def get_closet(
         }
         for item in items
     ]
+
+@app.get("/image/{item_id}")
+async def get_closet_image(
+    item_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """옷장 아이템 이미지 조회 (GCS 또는 로컬 저장소)"""
+    from fastapi.responses import StreamingResponse, FileResponse
+
+    item = db.query(ClosetItem).filter(
+        ClosetItem.id == item_id,
+        ClosetItem.user_id == current_user.id
+    ).first()
+
+    if not item:
+        raise HTTPException(status_code=404, detail="아이템을 찾을 수 없습니다.")
+
+    image_path = item.image_path
+
+    # GCS URL인 경우
+    if image_path.startswith("https://storage.googleapis.com/"):
+        try:
+            # URL에서 filename 추출
+            parts = image_path.split("/")
+            filename = parts[-1]
+            blob = gcs_bucket.blob(f"closet/{filename}")
+            image_bytes = blob.download_as_bytes()
+            return StreamingResponse(
+                iter([image_bytes]),
+                media_type="image/jpeg"
+            )
+        except Exception as e:
+            print(f"[이미지 서빙] GCS 읽기 실패: {e}")
+            raise HTTPException(status_code=500, detail="이미지를 읽을 수 없습니다.")
+
+    # 로컬 경로인 경우
+    elif image_path.startswith("uploads/"):
+        if os.path.exists(image_path):
+            return FileResponse(image_path)
+        else:
+            raise HTTPException(status_code=404, detail="이미지 파일을 찾을 수 없습니다.")
+
+    raise HTTPException(status_code=400, detail="지원하지 않는 이미지 형식입니다.")
+
+@app.put("/closet/{item_id}")
+def update_closet_item(
+    item_id: int,
+    category: Optional[str] = None,
+    color: Optional[str] = None,
+    style: Optional[str] = None,
+    season: Optional[str] = None,
+    description: Optional[str] = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """옷장 아이템 메타데이터 수정 (할당량 초과로 기본값으로 저장된 옷들을 정정할 수 있음)"""
+    item = db.query(ClosetItem).filter(
+        ClosetItem.id == item_id,
+        ClosetItem.user_id == current_user.id
+    ).first()
+
+    if not item:
+        raise HTTPException(status_code=404, detail="아이템을 찾을 수 없습니다.")
+
+    # 제공된 필드만 업데이트
+    if category:
+        item.category = category
+    if color:
+        item.color = color
+    if style:
+        item.style = style
+    if season:
+        item.season = season
+    if description:
+        item.description = description
+
+    db.commit()
+    db.refresh(item)
+
+    return {
+        "success": True,
+        "id": item.id,
+        "category": item.category,
+        "color": item.color,
+        "style": item.style,
+        "season": item.season,
+        "description": item.description,
+        "message": "옷 정보가 수정되었습니다."
+    }
 
 @app.delete("/closet/{item_id}")
 def delete_closet_item(
@@ -1110,26 +1225,36 @@ def recommend_outfit(
 
         # AI 요청 (최대 2회 재시도)
         ai_recommendation = None
+        quota_exceeded = False
+
         for attempt in range(2):
             try:
-                response = client.messages.create(
+                response = client.models.generate_content(
                     model="gemini-2.5-flash",
-                    max_tokens=500,
-                    messages=[{"role": "user", "content": prompt}]
+                    contents=prompt
                 )
-                ai_recommendation = response.content[0].text
+                ai_recommendation = response.text
                 print(f"[옷 조합 추천] 성공: {city}")
                 break
             except Exception as e:
-                if attempt == 0:
+                error_str = str(e)
+                if "429" in error_str or "RESOURCE_EXHAUSTED" in error_str:
+                    quota_exceeded = True
+                    print(f"[옷 조합 추천] API 할당량 초과 - 기본 추천으로 진행합니다.")
+                    break  # 할당량 초과는 재시도하지 않음
+                elif attempt == 0:
                     wait_time = 2
-                    print(f"[옷 조합 추천] {wait_time}초 후 재시도... ({str(e)})")
+                    print(f"[옷 조합 추천] {wait_time}초 후 재시도... ({error_str})")
                     time.sleep(wait_time)
                 else:
-                    print(f"[옷 조합 추천] AI 요청 실패: {str(e)}")
+                    print(f"[옷 조합 추천] AI 요청 실패: {error_str}")
 
         if not ai_recommendation:
-            ai_recommendation = "AI 추천을 불러오는 중입니다. 잠시 후 새로고침해주세요."
+            if quota_exceeded:
+                # 할당량 초과 시: 각 카테고리에서 무작위로 선택하여 추천
+                ai_recommendation = f"{city}의 {weather_description}(기온 {current_temp}°C) 날씨에 어울리는 옷들입니다.\n\n※ 현재 AI 할당량 사용 중으로 자동 분석된 추천입니다."
+            else:
+                ai_recommendation = "AI 추천을 불러오는 중입니다. 잠시 후 새로고침해주세요."
 
         # 5. 추천 옷 추출
         recommended_items = _extract_recommended_items_from_ai_response(

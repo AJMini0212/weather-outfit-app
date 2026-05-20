@@ -349,9 +349,12 @@ class _MainScreenState extends State<MainScreen> {
 
   // 검색
   final _searchController = TextEditingController();
+  final _cityController = TextEditingController();
   String _searchQuery = '';
   String _selectedCategory = '전체';
   final List<String> _recentSearches = [];
+  final List<String> _recentCities = [];
+  final List<String> _favoriteCities = [];
 
   // 장바구니
   final List<CartItem> _cartItems = [];
@@ -370,7 +373,43 @@ class _MainScreenState extends State<MainScreen> {
     _userEmail = widget.userEmail;
     _userAge = widget.userAge;
     _userStyle = widget.userStyle;
+    _loadCitiesFromPreferences();
     _initLocationAndFetch();
+  }
+
+  Future<void> _loadCitiesFromPreferences() async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      _recentCities.addAll(
+        prefs.getStringList('recentCities') ?? [],
+      );
+      _favoriteCities.addAll(
+        prefs.getStringList('favoriteCities') ?? [],
+      );
+    });
+  }
+
+  Future<void> _saveCityToPreferences(String city) async {
+    if (!_recentCities.contains(city)) {
+      setState(() {
+        _recentCities.insert(0, city);
+        if (_recentCities.length > 10) _recentCities.removeLast();
+      });
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('recentCities', _recentCities);
+  }
+
+  Future<void> _toggleFavoriteCity(String city) async {
+    setState(() {
+      if (_favoriteCities.contains(city)) {
+        _favoriteCities.remove(city);
+      } else {
+        _favoriteCities.add(city);
+      }
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('favoriteCities', _favoriteCities);
   }
 
   // ==========================================
@@ -1334,14 +1373,165 @@ class _MainScreenState extends State<MainScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // 도시 검색 섹션
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '도시 검색',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 12),
+              // 도시 입력 필드
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _cityController,
+                      decoration: InputDecoration(
+                        hintText: '도시명 입력 (예: Seoul)',
+                        hintStyle:
+                            const TextStyle(color: Colors.grey, fontSize: 14),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 12,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    onPressed: () {
+                      final city = _cityController.text.trim();
+                      if (city.isNotEmpty) {
+                        _saveCityToPreferences(city);
+                        setState(() => _city = city);
+                        fetchWeatherData();
+                        _cityController.clear();
+                      }
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.black,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                    ),
+                    child: const Text('검색'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              // 즐겨찾기 도시
+              if (_favoriteCities.isNotEmpty) ...[
+                const Text(
+                  '즐겨찾기',
+                  style: TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  children: _favoriteCities
+                      .map((city) => GestureDetector(
+                            onLongPress: () =>
+                                _toggleFavoriteCity(city),
+                            onTap: () {
+                              _saveCityToPreferences(city);
+                              setState(() => _city = city);
+                        fetchWeatherData();
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black,
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.star,
+                                    color: Colors.white,
+                                    size: 14,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    city,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ))
+                      .toList(),
+                ),
+                const SizedBox(height: 12),
+              ],
+              // 최근 검색 도시
+              if (_recentCities.isNotEmpty) ...[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      '최근 검색',
+                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                    GestureDetector(
+                      onTap: () => setState(() => _recentCities.clear()),
+                      child: const Text(
+                        '전체삭제',
+                        style: TextStyle(fontSize: 11, color: Colors.grey),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  children: _recentCities
+                      .map((city) => GestureDetector(
+                            onTap: () {
+                              _saveCityToPreferences(city);
+                              setState(() => _city = city);
+                        fetchWeatherData();
+                            },
+                            onLongPress: () =>
+                                _toggleFavoriteCity(city),
+                            child: Chip(
+                              label: Text(city),
+                              onDeleted: () =>
+                                  setState(() => _recentCities.remove(city)),
+                            ),
+                          ))
+                      .toList(),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const Divider(height: 1, color: Colors.black12),
+
+        // 상품 검색 섹션
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                '검색',
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+                '상품 검색',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: 14),
               TextField(
@@ -2024,15 +2214,41 @@ class _MainScreenState extends State<MainScreen> {
             MaterialPageRoute(builder: (_) => ClosetScreen(token: _token)),
           ),
         ),
-        _myMenuTile(Icons.inventory_2_outlined, "주문/배송 조회", badge: "2"),
-        _myMenuTile(Icons.favorite_border, "찜한 상품", badge: "12"),
-        _myMenuTile(Icons.location_on_outlined, "배송지 관리"),
+        _myMenuTile(
+          Icons.inventory_2_outlined,
+          "주문/배송 조회",
+          badge: "2",
+          onTap: () => ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text("아직 구현 중인 기능입니다.")),
+          ),
+        ),
+        _myMenuTile(
+          Icons.favorite_border,
+          "찜한 상품",
+          badge: "12",
+          onTap: () => ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text("아직 구현 중인 기능입니다.")),
+          ),
+        ),
+        _myMenuTile(
+          Icons.location_on_outlined,
+          "배송지 관리",
+          onTap: () => ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text("아직 구현 중인 기능입니다.")),
+          ),
+        ),
 
         const SizedBox(height: 30),
 
         const Text("설정", style: TextStyle(fontSize: 14, color: Colors.grey)),
         const SizedBox(height: 10),
-        _myMenuTile(Icons.notifications_none, "알림 설정"),
+        _myMenuTile(
+          Icons.notifications_none,
+          "알림 설정",
+          onTap: () => ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text("아직 구현 중인 기능입니다.")),
+          ),
+        ),
         ListTile(
           contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.edit_outlined, color: Colors.black87),
@@ -2083,7 +2299,12 @@ class _MainScreenState extends State<MainScreen> {
     );
   }
 
-  Widget _myMenuTile(IconData icon, String title, {String? badge}) {
+  Widget _myMenuTile(
+    IconData icon,
+    String title, {
+    String? badge,
+    VoidCallback? onTap,
+  }) {
     return ListTile(
       contentPadding: EdgeInsets.zero,
       leading: Icon(icon, color: Colors.black87),
@@ -2104,6 +2325,7 @@ class _MainScreenState extends State<MainScreen> {
         ],
       ),
       trailing: const Icon(Icons.chevron_right, color: Colors.grey),
+      onTap: onTap,
     );
   }
 }
@@ -2901,16 +3123,25 @@ class _ClosetScreenState extends State<ClosetScreen> {
                           itemCount: filtered.length,
                           itemBuilder: (_, i) {
                             final item = filtered[i];
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                // 이미지 카드
-                                Expanded(
-                                  child: Stack(
-                                    children: [
-                                      ClipRRect(
-                                        borderRadius: BorderRadius.circular(6),
-                                        child: Image.network(
+                            return GestureDetector(
+                              onTap: () => Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => ClothDetailScreen(
+                                    item: item,
+                                    token: widget.token,
+                                  ),
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  // 이미지 카드
+                                  Expanded(
+                                    child: Stack(
+                                      children: [
+                                        ClipRRect(
+                                          borderRadius: BorderRadius.circular(6),
+                                          child: Image.network(
                                           item['image_url'].startsWith('http')
                                               ? item['image_url']
                                               : '$_baseUrl${item['image_url']}',
@@ -3005,6 +3236,7 @@ class _ClosetScreenState extends State<ClosetScreen> {
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ],
+                              ),
                             );
                           },
                         ),
@@ -3012,5 +3244,412 @@ class _ClosetScreenState extends State<ClosetScreen> {
               ],
             ),
     );
+  }
+}
+
+// ============================================================
+// 👗 ClothDetailScreen — 옷 상세보기
+// ============================================================
+class ClothDetailScreen extends StatelessWidget {
+  final Map<String, dynamic> item;
+  final String token;
+
+  const ClothDetailScreen({
+    super.key,
+    required this.item,
+    required this.token,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text("옷 상세보기"),
+        elevation: 0,
+      ),
+      body: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // 이미지
+            Container(
+              width: double.infinity,
+              height: 400,
+              color: Colors.grey[200],
+              child: Image.network(
+                item['image_url'].startsWith('http')
+                    ? item['image_url']
+                    : '$_baseUrl${item['image_url']}',
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) =>
+                    const Icon(Icons.image, size: 100, color: Colors.grey),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // 설명
+                  Text(
+                    item['description'] ?? '기타',
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+
+                  // 정보
+                  _infoRow("카테고리", item['category'] ?? '기타'),
+                  _infoRow("색상", item['color'] ?? '알 수 없음'),
+                  _infoRow("스타일", item['style'] ?? '캐주얼'),
+                  _infoRow("계절", item['season'] ?? '사계절'),
+                  const SizedBox(height: 30),
+
+                  // 버튼
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          onPressed: () =>
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => ClothEditScreen(
+                                    item: item,
+                                    token: token,
+                                  ),
+                                ),
+                              ),
+                          icon: const Icon(Icons.edit),
+                          label: const Text("편집"),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.black,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          onPressed: () => _deleteItem(context),
+                          icon: const Icon(Icons.delete),
+                          label: const Text("삭제"),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.red[400],
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _infoRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 14,
+              color: Colors.grey,
+            ),
+          ),
+          Text(
+            value,
+            style: const TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _deleteItem(BuildContext context) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text("삭제 확인"),
+        content: Text("'${item['description']}'을(를) 삭제할까요?"),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text("취소"),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text("삭제"),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true && context.mounted) {
+      try {
+        final response = await http.delete(
+          Uri.parse('$_baseUrl/closet/${item['id']}'),
+          headers: {'Authorization': 'Bearer $token'},
+        );
+
+        if (response.statusCode == 200 && context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text("옷이 삭제되었습니다.")),
+          );
+          Navigator.pop(context, true);
+        }
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text("삭제 실패: $e")),
+          );
+        }
+      }
+    }
+  }
+}
+
+// ============================================================
+// ✏️ ClothEditScreen — 옷 편집
+// ============================================================
+class ClothEditScreen extends StatefulWidget {
+  final Map<String, dynamic> item;
+  final String token;
+
+  const ClothEditScreen({
+    super.key,
+    required this.item,
+    required this.token,
+  });
+
+  @override
+  State<ClothEditScreen> createState() => _ClothEditScreenState();
+}
+
+class _ClothEditScreenState extends State<ClothEditScreen> {
+  late String _category;
+  late String _color;
+  late String _style;
+  late String _season;
+  late String _description;
+  late TextEditingController _descriptionController;
+
+  final _categories = ['상의', '하의', '아우터', '신발', '악세서리', '원피스', '기타'];
+  final _colors = ['화이트', '검은색', '베이지', '회색', '네이비', '카키', '빨강', '파랑'];
+  final _styles = ['캐주얼', '스트릿', '포멀', '스포티', '미니멀'];
+  final _seasons = ['봄', '여름', '가을', '겨울', '사계절'];
+
+  bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _category = widget.item['category'] ?? '기타';
+    _color = widget.item['color'] ?? '알 수 없음';
+    _style = widget.item['style'] ?? '캐주얼';
+    _season = widget.item['season'] ?? '사계절';
+    _description = widget.item['description'] ?? '';
+    _descriptionController = TextEditingController(text: _description);
+  }
+
+  @override
+  void dispose() {
+    _descriptionController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text("옷 편집"),
+        elevation: 0,
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // 설명
+            const Text(
+              "설명",
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _descriptionController,
+              onChanged: (value) => _description = value,
+              decoration: InputDecoration(
+                hintText: "예: 오버핏 셔츠",
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 12,
+                ),
+              ),
+              maxLines: 2,
+            ),
+            const SizedBox(height: 20),
+
+            // 카테고리
+            _buildDropdown("카테고리", _category, _categories, (value) {
+              setState(() => _category = value);
+            }),
+            const SizedBox(height: 16),
+
+            // 색상
+            _buildDropdown("색상", _color, _colors, (value) {
+              setState(() => _color = value);
+            }),
+            const SizedBox(height: 16),
+
+            // 스타일
+            _buildDropdown("스타일", _style, _styles, (value) {
+              setState(() => _style = value);
+            }),
+            const SizedBox(height: 16),
+
+            // 계절
+            _buildDropdown("계절", _season, _seasons, (value) {
+              setState(() => _season = value);
+            }),
+            const SizedBox(height: 30),
+
+            // 버튼
+            Row(
+              children: [
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: _isLoading ? null : _saveChanges,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.black,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                    child: _isLoading
+                        ? const SizedBox(
+                            height: 20,
+                            width: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              valueColor:
+                                  AlwaysStoppedAnimation<Color>(Colors.white),
+                            ),
+                          )
+                        : const Text("저장"),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: () => Navigator.pop(context),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.grey[300],
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                    child: const Text("취소"),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDropdown(
+    String label,
+    String value,
+    List<String> items,
+    Function(String) onChanged,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            border: Border.all(color: Colors.grey[300]!),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: DropdownButton<String>(
+            isExpanded: true,
+            underline: const SizedBox(),
+            value: items.contains(value) ? value : items[0],
+            items: items
+                .map((item) => DropdownMenuItem(
+                      value: item,
+                      child: Text(item),
+                    ))
+                .toList(),
+            onChanged: (newValue) {
+              if (newValue != null) onChanged(newValue);
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _saveChanges() async {
+    setState(() => _isLoading = true);
+
+    try {
+      final response = await http.put(
+        Uri.parse('$_baseUrl/closet/${widget.item['id']}'),
+        headers: {
+          'Authorization': 'Bearer ${widget.token}',
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({
+          'category': _category,
+          'color': _color,
+          'style': _style,
+          'season': _season,
+          'description': _description,
+        }),
+      );
+
+      if (response.statusCode == 200 && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text("변경사항이 저장되었습니다.")),
+        );
+        Navigator.pop(context, true);
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text("저장 실패 (${response.statusCode})")),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text("오류: $e")),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
   }
 }
