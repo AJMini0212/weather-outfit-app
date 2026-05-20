@@ -1,5 +1,9 @@
+import sys
+sys.stdout.reconfigure(encoding='utf-8')
+
 from fastapi import FastAPI, Depends, HTTPException, Header, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.requests import Request
 from typing import Optional
 from pydantic import BaseModel
 import requests, os, uuid, json, io, random
@@ -22,7 +26,15 @@ try:
 except Exception as e:
     print(f"[DB] 테이블 생성 실패 (나중에 수동으로 생성): {e}")
 
-app = FastAPI(title="Weather Style")
+import json
+class UnicodeJSONEncoder(json.JSONEncoder):
+    def ensure_ascii(self) -> bool:
+        return False
+
+app = FastAPI(
+    title="Weather Style",
+    json_encoders={bytes: lambda v: v.decode('utf-8')}
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -502,18 +514,22 @@ def _analyze_clothing_image(image_bytes: bytes, mime_type: str) -> dict:
 def _save_image(image_bytes: bytes, filename: str, content_type: str) -> str:
     """
     이미지를 GCS에 저장 (또는 로컬 폴백)
-    반환: GCS URL (https://storage.googleapis.com/...) 또는 로컬 경로
+    반환: GCS 서명된 URL 또는 공개 URL
     """
     if gcs_bucket is not None:
         try:
             blob = gcs_bucket.blob(f"closet/{filename}")
             blob.upload_from_string(image_bytes, content_type=content_type)
+            # 메타데이터 설정 (공개 접근 허용)
+            blob.make_public()
             # GCS 공개 URL 생성
             gcs_url = f"https://storage.googleapis.com/{GCS_BUCKET_NAME}/closet/{filename}"
             print(f"[GCS] 업로드 성공: {gcs_url}")
             return gcs_url
         except Exception as e:
             print(f"[GCS] 업로드 실패 ({e}) — 로컬 저장으로 폴백합니다.")
+            import traceback
+            traceback.print_exc()
 
     # GCS 실패 시 로컬 저장 (개발/테스트용)
     local_path = f"uploads/closet/{filename}"
@@ -683,7 +699,7 @@ def get_closet(
     return [
         {
             "id": item.id,
-            "image_url": f"/{item.image_path}",
+            "image_url": item.image_path,
             "category": item.category,
             "color": item.color,
             "style": item.style,
@@ -930,6 +946,232 @@ def get_smart_weather_outfit(
         "user_profile": {"age": age, "style": style},
         "ai_recommendation": ai_recommendation,
     }
+
+
+# ── 옷 조합 추천 기능 ──────────────────────────────────────────────────────
+
+def _categorize_closet_items(items: list) -> dict:
+    """옷 목록을 카테고리별로 분류"""
+    categorized = {
+        "tops": [],
+        "bottoms": [],
+        "outerwear": [],
+        "shoes": [],
+        "accessories": []
+    }
+
+    category_map = {
+        "상의": "tops",
+        "하의": "bottoms",
+        "아우터": "outerwear",
+        "신발": "shoes",
+        "악세서리": "accessories",
+        "원피스": "tops"
+    }
+
+    for item in items:
+        key = category_map.get(item.category, "accessories")
+        categorized[key].append(item)
+
+    return categorized
+
+
+def _format_items_for_prompt(categorized: dict) -> str:
+    """분류된 옷들을 프롬프트용 텍스트로 포맷"""
+    result = []
+
+    category_names = {
+        "tops": "상의",
+        "bottoms": "하의",
+        "outerwear": "아우터",
+        "shoes": "신발",
+        "accessories": "악세서리"
+    }
+
+    for key, korean_name in category_names.items():
+        items = categorized.get(key, [])
+        if items:
+            items_text = ", ".join([
+                f"{item.color} {item.description or item.category}({item.style})"
+                for item in items[:3]  # 카테고리당 최대 3개만
+            ])
+            result.append(f"• {korean_name}: {items_text}")
+
+    return "\n".join(result) if result else "옷장이 비어있습니다."
+
+
+def _generate_outfit_recommendation_prompt(
+    weather_info: dict,
+    categorized_items: dict,
+    user_profile: dict
+) -> str:
+    """옷 조합 추천 AI 프롬프트 생성"""
+    items_text = _format_items_for_prompt(categorized_items)
+
+    prompt = f"""오늘 {weather_info['city']}의 날씨는 {weather_info['weather_description']}이고,
+기온은 {weather_info['temperature']}°C, 습도는 {weather_info['humidity']}%, 풍속은 {weather_info['wind_speed']}m/s야.
+
+사용자는 {user_profile['age']}이고, 평소 '{user_profile['style']}' 스타일의 옷을 즐겨 입어.
+
+【사용자의 옷장 - 오늘 날씨에 맞는 옷들】
+{items_text}
+
+위 옷들 중에서 오늘 날씨에 가장 잘 어울리는 완벽한 코디 조합을 추천해줘.
+색상 조화, 스타일 매칭, 날씨 적응성을 모두 고려해서.
+추천할 옷들의 색상과 설명을 명시적으로 언급하고, 왜 이 옷들이 좋은 조합인지 간단히 설명해줘.
+답변은 존댓말로 2~3문장으로 정리해줘."""
+
+    return prompt
+
+
+def _extract_recommended_items_from_ai_response(explanation: str, categorized: dict) -> list:
+    """
+    AI 응답에서 추천된 옷을 추출하는 간단한 방식
+    각 카테고리에서 처음 나온 항목을 선택
+    """
+    recommended = []
+
+    # 각 카테고리에서 첫 번째 항목 선택 (상의, 하의, 신발은 필수)
+    if categorized.get("tops"):
+        recommended.append(categorized["tops"][0])
+
+    if categorized.get("bottoms"):
+        recommended.append(categorized["bottoms"][0])
+
+    if categorized.get("outerwear") and len(recommended) < 4:
+        recommended.append(categorized["outerwear"][0])
+
+    if categorized.get("shoes") and len(recommended) < 4:
+        recommended.append(categorized["shoes"][0])
+
+    if categorized.get("accessories") and len(recommended) < 4:
+        recommended.append(categorized["accessories"][0])
+
+    return recommended[:4]  # 최대 4개
+
+
+@app.get("/recommend-outfit")
+def recommend_outfit(
+    current_user: User = Depends(get_current_user),
+    city: str = "Seoul",
+    db: Session = Depends(get_db),
+):
+    """옷장의 옷들을 활용하여 오늘 날씨에 맞는 코디 조합 추천"""
+    try:
+        # 1. 날씨 정보 조회
+        weather_url = f"https://api.openweathermap.org/data/2.5/weather?q={city}&appid={OWM_API_KEY}&lang=ko&units=metric"
+        weather_response = requests.get(weather_url)
+
+        if weather_response.status_code != 200:
+            return {
+                "success": False,
+                "message": f"날씨 데이터를 조회할 수 없습니다: {city}",
+                "error_code": "WEATHER_FETCH_ERROR"
+            }
+
+        data = weather_response.json()
+        current_temp = data["main"]["temp"]
+        humidity = data["main"]["humidity"]
+        weather_description = data["weather"][0]["description"]
+        wind_speed = data["wind"]["speed"]
+
+        # 2. 사용자 옷장 조회 (계절별 필터링)
+        suitable_seasons = _get_suitable_seasons(current_temp)
+        closet_items = db.query(ClosetItem).filter(
+            ClosetItem.user_id == current_user.id,
+            (ClosetItem.season.in_(suitable_seasons + ["사계절"]))
+        ).all()
+
+        if not closet_items:
+            return {
+                "success": False,
+                "message": "옷장에 적절한 옷이 없습니다. 먼저 옷을 추가해주세요.",
+                "error_code": "NO_SUITABLE_ITEMS"
+            }
+
+        # 3. 옷 분류
+        categorized = _categorize_closet_items(closet_items)
+
+        # 4. AI 프롬프트 생성 및 요청
+        prompt = _generate_outfit_recommendation_prompt(
+            {
+                "city": city,
+                "temperature": current_temp,
+                "humidity": humidity,
+                "weather_description": weather_description,
+                "wind_speed": wind_speed
+            },
+            categorized,
+            {
+                "age": current_user.age or "20대",
+                "style": current_user.style or "캐주얼"
+            }
+        )
+
+        # AI 요청 (최대 2회 재시도)
+        ai_recommendation = None
+        for attempt in range(2):
+            try:
+                response = client.messages.create(
+                    model="gemini-2.5-flash",
+                    max_tokens=500,
+                    messages=[{"role": "user", "content": prompt}]
+                )
+                ai_recommendation = response.content[0].text
+                print(f"[옷 조합 추천] 성공: {city}")
+                break
+            except Exception as e:
+                if attempt == 0:
+                    wait_time = 2
+                    print(f"[옷 조합 추천] {wait_time}초 후 재시도... ({str(e)})")
+                    time.sleep(wait_time)
+                else:
+                    print(f"[옷 조합 추천] AI 요청 실패: {str(e)}")
+
+        if not ai_recommendation:
+            ai_recommendation = "AI 추천을 불러오는 중입니다. 잠시 후 새로고침해주세요."
+
+        # 5. 추천 옷 추출
+        recommended_items = _extract_recommended_items_from_ai_response(
+            ai_recommendation,
+            categorized
+        )
+
+        return {
+            "success": True,
+            "city": city,
+            "weather": {
+                "temperature": current_temp,
+                "humidity": humidity,
+                "weather_description": weather_description,
+                "wind_speed": wind_speed
+            },
+            "outfit": {
+                "explanation": ai_recommendation,
+                "items": [
+                    {
+                        "id": item.id,
+                        "category": item.category,
+                        "image_url": item.image_path,
+                        "color": item.color,
+                        "style": item.style,
+                        "description": item.description
+                    }
+                    for item in recommended_items
+                ]
+            }
+        }
+
+    except Exception as e:
+        print(f"[옷 조합 추천 에러] {str(e)}")
+        import traceback
+        traceback.print_exc()
+        return {
+            "success": False,
+            "message": f"옷 조합 추천 중 오류가 발생했습니다.",
+            "error_code": "OUTFIT_RECOMMENDATION_ERROR",
+            "error_detail": str(e)
+        }
 
 
 # ── 관리자 초기화 (한 번만 실행) ────────────────────────────────────────

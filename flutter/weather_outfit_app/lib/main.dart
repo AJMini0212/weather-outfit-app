@@ -6,7 +6,8 @@ import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:image_picker/image_picker.dart';
 
-const String _baseUrl = 'https://backend-773203738037.asia-northeast3.run.app';
+const String _baseUrl =
+    'https://weatherstyle-backend-773203738037.asia-northeast3.run.app';
 
 // ============================================================
 // 🛍️ 상품 & 장바구니 모델
@@ -37,6 +38,62 @@ class CartItem {
   String size;
   int quantity;
   CartItem({required this.product, required this.size, this.quantity = 1});
+}
+
+// 옷 조합 추천 관련 클래스
+class OutfitItem {
+  final int id;
+  final String category;
+  final String imageUrl;
+  final String color;
+  final String style;
+  final String description;
+
+  OutfitItem({
+    required this.id,
+    required this.category,
+    required this.imageUrl,
+    required this.color,
+    required this.style,
+    required this.description,
+  });
+
+  factory OutfitItem.fromJson(Map<String, dynamic> json) {
+    return OutfitItem(
+      id: json['id'] as int,
+      category: json['category'] as String,
+      imageUrl: json['image_url'] as String,
+      color: json['color'] as String,
+      style: json['style'] as String,
+      description: json['description'] as String? ?? '',
+    );
+  }
+}
+
+class OutfitRecommendation {
+  final String explanation;
+  final List<OutfitItem> items;
+  final String city;
+  final Map<String, dynamic> weather;
+
+  OutfitRecommendation({
+    required this.explanation,
+    required this.items,
+    required this.city,
+    required this.weather,
+  });
+
+  factory OutfitRecommendation.fromJson(Map<String, dynamic> json) {
+    final outfitData = json['outfit'] as Map<String, dynamic>;
+    final itemsData = outfitData['items'] as List<dynamic>;
+
+    return OutfitRecommendation(
+      explanation: outfitData['explanation'] as String,
+      items: itemsData.map((item) => OutfitItem.fromJson(item as Map<String, dynamic>)).toList(),
+      city: json['city'] as String,
+      weather: json['weather'] as Map<String, dynamic>,
+    );
+  }
 }
 
 const List<String> _categories = ['전체', '상의', '하의', '아우터', '신발', '악세서리'];
@@ -282,6 +339,10 @@ class _MainScreenState extends State<MainScreen> {
   String _ootdImageUrl =
       "https://images.unsplash.com/photo-1550639525-c97d455acf70?auto=format&fit=crop&w=600&q=80"; // 기본 옷 사진
 
+  // 옷 조합 추천 데이터
+  OutfitRecommendation? _outfitRecommendation;
+  bool _outfitLoading = false;
+
   // 날씨 상세 데이터 (날씨 탭에서 사용)
   double _humidity = 0.0;
   double _windSpeed = 0.0;
@@ -456,6 +517,42 @@ class _MainScreenState extends State<MainScreen> {
       setState(() {
         _isLoading = false;
         _errorMessage = "서버와 연결할 수 없습니다. \n파이썬 서버가 켜져 있는지 확인해 주세요!";
+      });
+    }
+
+    // 옷 조합 추천 데이터도 함께 로드
+    _fetchOutfitRecommendation();
+  }
+
+  Future<void> _fetchOutfitRecommendation() async {
+    if (!_isLoggedIn || _outfitLoading) return;
+
+    setState(() {
+      _outfitLoading = true;
+    });
+
+    try {
+      final response = await http.get(
+        Uri.parse('$_baseUrl/recommend-outfit?city=$_city'),
+        headers: {'Authorization': 'Bearer $_token'},
+      );
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(utf8.decode(response.bodyBytes));
+        if (data['success'] == true) {
+          setState(() {
+            _outfitRecommendation = OutfitRecommendation.fromJson(data);
+          });
+          print('[옷 조합 추천] 로드 완료: ${data['outfit']['items'].length}개 항목');
+        }
+      } else {
+        print('[옷 조합 추천] 오류: ${response.statusCode}');
+      }
+    } catch (e) {
+      print('[옷 조합 추천] 요청 실패: $e');
+    } finally {
+      setState(() {
+        _outfitLoading = false;
       });
     }
   }
@@ -951,9 +1048,116 @@ class _MainScreenState extends State<MainScreen> {
               ],
             ),
           ),
+          const SizedBox(height: 30),
+
+          // 🛍️ 옷 조합 추천 섹션
+          if (_outfitRecommendation != null) ...[
+            const Text(
+              "옷장 기반 추천 코디",
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+
+            // 추천 이유 표시
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.blue.withOpacity(0.08),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.blue.withOpacity(0.3)),
+              ),
+              child: Text(
+                _outfitRecommendation!.explanation,
+                style: const TextStyle(fontSize: 13, height: 1.6),
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            // 추천 옷들 그리드 (2열)
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                childAspectRatio: 0.75,
+                crossAxisSpacing: 12,
+                mainAxisSpacing: 12,
+              ),
+              itemCount: _outfitRecommendation!.items.length,
+              itemBuilder: (context, index) {
+                final item = _outfitRecommendation!.items[index];
+                return _buildOutfitItemCard(item);
+              },
+            ),
+          ],
+
           const SizedBox(height: 20),
         ],
       ),
+    );
+  }
+
+  // 옷 조합 추천 아이템 카드
+  Widget _buildOutfitItemCard(OutfitItem item) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              color: Colors.grey[100],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.network(
+                item.imageUrl.startsWith('http')
+                    ? item.imageUrl
+                    : '$_baseUrl${item.imageUrl}',
+                fit: BoxFit.cover,
+                errorBuilder: (context, error, stackTrace) => Container(
+                  color: Colors.grey[200],
+                  child: const Center(
+                    child: Icon(
+                      Icons.checkroom_outlined,
+                      color: Colors.grey,
+                      size: 28,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          item.category,
+          style: const TextStyle(
+            fontSize: 11,
+            color: Colors.grey,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          item.color,
+          style: const TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        const SizedBox(height: 2),
+        Text(
+          item.style,
+          style: const TextStyle(
+            fontSize: 11,
+            color: Colors.grey,
+          ),
+        ),
+      ],
     );
   }
 
@@ -2707,7 +2911,9 @@ class _ClosetScreenState extends State<ClosetScreen> {
                                       ClipRRect(
                                         borderRadius: BorderRadius.circular(6),
                                         child: Image.network(
-                                          '$_baseUrl${item['image_url']}',
+                                          item['image_url'].startsWith('http')
+                                              ? item['image_url']
+                                              : '$_baseUrl${item['image_url']}',
                                           fit: BoxFit.cover,
                                           width: double.infinity,
                                           height: double.infinity,
