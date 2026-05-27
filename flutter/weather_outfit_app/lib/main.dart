@@ -359,6 +359,9 @@ class _MainScreenState extends State<MainScreen> {
   // 장바구니
   final List<CartItem> _cartItems = [];
 
+  // 찜하기
+  final Set<String> _wishlist = {};
+
   @override
   void dispose() {
     _searchController.dispose();
@@ -410,6 +413,41 @@ class _MainScreenState extends State<MainScreen> {
     });
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList('favoriteCities', _favoriteCities);
+  }
+
+  // ==========================================
+  // 🛍️ [CART] 장바구니 기능
+  // ==========================================
+  void addToCart(Product product, String size) {
+    setState(() {
+      final existing = _cartItems.indexWhere(
+        (item) => item.product.id == product.id && item.size == size,
+      );
+      if (existing >= 0) {
+        _cartItems[existing].quantity++;
+      } else {
+        _cartItems.add(CartItem(product: product, size: size));
+      }
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('${product.name}을(를) 장바구니에 추가했습니다.'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  // ==========================================
+  // 💌 [WISHLIST] 찜하기 기능
+  // ==========================================
+  void toggleWishlist(Product product) {
+    setState(() {
+      if (_wishlist.contains(product.id)) {
+        _wishlist.remove(product.id);
+      } else {
+        _wishlist.add(product.id);
+      }
+    });
   }
 
   // ==========================================
@@ -1691,49 +1729,80 @@ class _MainScreenState extends State<MainScreen> {
 
   Widget _buildProductCard(Product product) {
     final formatter = NumberFormat('#,###');
-    return GestureDetector(
-      onTap: () => _showProductDetail(product),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Image.network(
-                product.imageUrl,
-                fit: BoxFit.cover,
-                width: double.infinity,
-                errorBuilder: (_, _, _) => Container(
-                  color: Colors.grey[100],
-                  child: const Center(
-                    child: Icon(
-                      Icons.image_not_supported_outlined,
-                      color: Colors.grey,
+    final isWishlisted = _wishlist.contains(product.id);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Stack(
+            children: [
+              GestureDetector(
+                onTap: () => _showProductDetail(product),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.network(
+                    product.imageUrl,
+                    fit: BoxFit.cover,
+                    width: double.infinity,
+                    errorBuilder: (_, _, _) => Container(
+                      color: Colors.grey[100],
+                      child: const Center(
+                        child: Icon(
+                          Icons.image_not_supported_outlined,
+                          color: Colors.grey,
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
+              Positioned(
+                top: 8,
+                right: 8,
+                child: GestureDetector(
+                  onTap: () => toggleWishlist(product),
+                  child: Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withOpacity(0.1),
+                          blurRadius: 4,
+                        ),
+                      ],
+                    ),
+                    child: Icon(
+                      isWishlisted ? Icons.favorite : Icons.favorite_outline,
+                      color: isWishlisted ? Colors.red : Colors.grey,
+                      size: 18,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 8),
-          Text(
-            product.brand,
-            style: const TextStyle(fontSize: 11, color: Colors.grey),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            product.name,
-            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          const SizedBox(height: 2),
-          Text(
-            '${formatter.format(product.price)}원',
-            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
-          ),
-        ],
-      ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          product.brand,
+          style: const TextStyle(fontSize: 11, color: Colors.grey),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          product.name,
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        const SizedBox(height: 2),
+        Text(
+          '${formatter.format(product.price)}원',
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+        ),
+      ],
     );
   }
 
@@ -2225,10 +2294,22 @@ class _MainScreenState extends State<MainScreen> {
         _myMenuTile(
           Icons.favorite_border,
           "찜한 상품",
-          badge: "12",
-          onTap: () => ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text("아직 구현 중인 기능입니다.")),
-          ),
+          badge: _wishlist.length.toString(),
+          onTap: () {
+            final wishlistedProducts = _allProducts
+                .where((p) => _wishlist.contains(p.id))
+                .toList();
+            Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => WishlistScreen(
+                  wishlistedProducts: wishlistedProducts,
+                  wishlist: _wishlist,
+                  onToggleWishlist: toggleWishlist,
+                  onAddToCart: addToCart,
+                ),
+              ),
+            );
+          },
         ),
         _myMenuTile(
           Icons.location_on_outlined,
@@ -3651,5 +3732,447 @@ class _ClothEditScreenState extends State<ClothEditScreen> {
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+}
+
+// ============================================================
+// 💌 WishlistScreen - 찜한 상품 화면
+// ============================================================
+
+class WishlistScreen extends StatefulWidget {
+  final List<Product> wishlistedProducts;
+  final Set<String> wishlist;
+  final void Function(Product) onToggleWishlist;
+  final void Function(Product, String) onAddToCart;
+
+  const WishlistScreen({
+    super.key,
+    required this.wishlistedProducts,
+    required this.wishlist,
+    required this.onToggleWishlist,
+    required this.onAddToCart,
+  });
+
+  @override
+  State<WishlistScreen> createState() => _WishlistScreenState();
+}
+
+class _WishlistScreenState extends State<WishlistScreen> {
+  final Set<String> _selected = {};
+  final Map<String, String?> _selectedSizes = {};
+  late List<Product> _products;
+
+  @override
+  void initState() {
+    super.initState();
+    _products = List.from(widget.wishlistedProducts);
+    for (final p in _products) {
+      _selected.add(p.id);
+      _selectedSizes[p.id] = null;
+    }
+  }
+
+  bool get _allSelected =>
+      _products.isNotEmpty && _selected.length == _products.length;
+
+  void _toggleSelect(String id) {
+    setState(() {
+      if (_selected.contains(id)) {
+        _selected.remove(id);
+      } else {
+        _selected.add(id);
+      }
+    });
+  }
+
+  void _toggleSelectAll() {
+    setState(() {
+      if (_allSelected) {
+        _selected.clear();
+      } else {
+        _selected.addAll(_products.map((p) => p.id));
+      }
+    });
+  }
+
+  void _removeFromWishlist(Product product) {
+    widget.onToggleWishlist(product);
+    setState(() {
+      _products.removeWhere((p) => p.id == product.id);
+      _selected.remove(product.id);
+      _selectedSizes.remove(product.id);
+    });
+  }
+
+  List<Product> get _selectedWithoutSize => _products
+      .where((p) => _selected.contains(p.id) && _selectedSizes[p.id] == null)
+      .toList();
+
+  List<Product> get _selectedProducts =>
+      _products.where((p) => _selected.contains(p.id)).toList();
+
+  int get _selectedSubtotal =>
+      _selectedProducts.fold(0, (sum, p) => sum + p.price);
+
+  Future<void> _showSizePicker(Product product) async {
+    String? picked = _selectedSizes[product.id];
+    await showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (_, setSS) => Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                product.name,
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                '사이즈를 선택해주세요',
+                style: TextStyle(fontSize: 13, color: Colors.grey),
+              ),
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: product.sizes.map((size) {
+                  final sel = picked == size;
+                  return GestureDetector(
+                    onTap: () => setSS(() => picked = size),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: sel ? Colors.black : Colors.white,
+                        border: Border.all(
+                          color: sel ? Colors.black : Colors.grey[300]!,
+                        ),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        size,
+                        style: TextStyle(
+                          color: sel ? Colors.white : Colors.black87,
+                          fontWeight: sel ? FontWeight.bold : FontWeight.normal,
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 24),
+              SizedBox(
+                width: double.infinity,
+                height: 50,
+                child: ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.black,
+                    disabledBackgroundColor: Colors.grey[300],
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  onPressed: picked == null
+                      ? null
+                      : () {
+                          setState(() => _selectedSizes[product.id] = picked);
+                          Navigator.pop(ctx);
+                        },
+                  child: Text(
+                    picked == null ? '사이즈를 선택해주세요' : '확인',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _addSelectedToCart() {
+    if (_selectedWithoutSize.isNotEmpty) {
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('사이즈 미선택'),
+          content: Text(
+            '${_selectedWithoutSize.map((p) => p.name).join(', ')}의 사이즈를 선택해주세요.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('확인'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    int addedCount = 0;
+    for (final product in _selectedProducts) {
+      final size = _selectedSizes[product.id];
+      if (size != null) {
+        widget.onAddToCart(product, size);
+        addedCount++;
+      }
+    }
+
+    if (addedCount > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('$addedCount개의 상품을 장바구니에 추가했습니다.'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final formatter = NumberFormat('#,###');
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('찜한 상품'),
+        elevation: 0,
+        backgroundColor: Colors.white,
+        foregroundColor: Colors.black,
+      ),
+      body: _products.isEmpty
+          ? const Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.favorite_outline,
+                    size: 64,
+                    color: Colors.grey,
+                  ),
+                  SizedBox(height: 16),
+                  Text(
+                    '찜한 상품이 없습니다.',
+                    style: TextStyle(color: Colors.grey, fontSize: 16),
+                  ),
+                ],
+              ),
+            )
+          : Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      GestureDetector(
+                        onTap: _toggleSelectAll,
+                        child: Row(
+                          children: [
+                            Checkbox(
+                              value: _allSelected,
+                              onChanged: (_) => _toggleSelectAll(),
+                            ),
+                            const Text('모두선택'),
+                          ],
+                        ),
+                      ),
+                      Text(
+                        '${_selected.length}/${_products.length}',
+                        style: const TextStyle(fontSize: 14, color: Colors.grey),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1, color: Colors.black12),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount: _products.length,
+                    itemBuilder: (ctx, idx) {
+                      final product = _products[idx];
+                      final isSelected = _selected.contains(product.id);
+                      final formatter = NumberFormat('#,###');
+
+                      return Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          border: Border(
+                            bottom: BorderSide(
+                              color: Colors.grey[200]!,
+                            ),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Checkbox(
+                              value: isSelected,
+                              onChanged: (_) => _toggleSelect(product.id),
+                            ),
+                            const SizedBox(width: 12),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: Image.network(
+                                product.imageUrl,
+                                width: 70,
+                                height: 70,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) => Container(
+                                  width: 70,
+                                  height: 70,
+                                  color: Colors.grey[100],
+                                  child: const Icon(
+                                    Icons.image_not_supported_outlined,
+                                    color: Colors.grey,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    product.name,
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '${formatter.format(product.price)}원',
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  if (isSelected)
+                                    Row(
+                                      children: [
+                                        ElevatedButton(
+                                          style: ElevatedButton.styleFrom(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 4,
+                                            ),
+                                            backgroundColor: Colors.black,
+                                            minimumSize: const Size(0, 0),
+                                          ),
+                                          onPressed: () =>
+                                              _showSizePicker(product),
+                                          child: Text(
+                                            _selectedSizes[product.id] ?? '사이즈',
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 12,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        GestureDetector(
+                                          onTap: () =>
+                                              _removeFromWishlist(product),
+                                          child: const Icon(
+                                            Icons.delete_outline,
+                                            size: 18,
+                                            color: Colors.grey,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                ],
+                              ),
+                            ),
+                            GestureDetector(
+                              onTap: () => _removeFromWishlist(product),
+                              child: const Icon(
+                                Icons.favorite,
+                                color: Colors.red,
+                                size: 24,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                if (_selected.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      border: Border(
+                        top: BorderSide(
+                          color: Colors.grey[200]!,
+                        ),
+                      ),
+                    ),
+                    child: Column(
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text(
+                              '총액',
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: Colors.grey,
+                              ),
+                            ),
+                            Text(
+                              '${formatter.format(_selectedSubtotal)}원',
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 50,
+                          child: ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.black,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                            onPressed:
+                                _selected.isEmpty ? null : _addSelectedToCart,
+                            child: const Text(
+                              '선택한 상품 장바구니에 추가',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+    );
   }
 }
