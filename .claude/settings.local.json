@@ -61,7 +61,10 @@
       "Bash(findstr /N \"_buildSearchScreen\" lib/main.dart)",
       "PowerShell(cd \"C:\\\\2\\\\Weather\\\\flutter\\\\weather_outfit_app\\\\lib\"; \\(Get-Content main.dart -Raw\\) | Select-String -Pattern '_buildSearchScreen' -Context 2)",
       "Bash(Get-ChildItem -Path \"C:\\\\2\\\\Weather\" -Directory)",
-      "Bash(Select-Object -ExpandProperty Name)"
+      "Bash(Select-Object -ExpandProperty Name)",
+      "Bash(export NAVER_CLIENT_ID=\"REMOVED_NAVER_CLIENT_ID\")",
+      "Bash(export NAVER_CLIENT_SECRET=\"REMOVED_NAVER_CLIENT_SECRET\")",
+      "Bash(timeout 60 uvicorn main:app --reload --host 127.0.0.1 --port 8000)"
     ]
   }
 }

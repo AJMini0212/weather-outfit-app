@@ -1850,6 +1850,7 @@ class _MainScreenState extends State<MainScreen> {
   Widget _buildProductCard(Product product) {
     final formatter = NumberFormat('#,###');
     final isWishlisted = _wishlist.contains(product.id);
+    final proxyImageUrl = '$_baseUrl/image/proxy?url=${Uri.encodeComponent(product.imageUrl)}';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1862,9 +1863,11 @@ class _MainScreenState extends State<MainScreen> {
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(8),
                   child: Image.network(
-                    product.imageUrl,
+                    proxyImageUrl,
                     fit: BoxFit.cover,
                     width: double.infinity,
+                    cacheWidth: 400,
+                    cacheHeight: 600,
                     errorBuilder: (_, _, _) => Container(
                       color: Colors.grey[100],
                       child: const Center(

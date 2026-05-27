@@ -1366,13 +1366,18 @@ async def search_products(
         for item in data.get("items", []):
             # HTML 태그 제거
             name = item.get("title", "").replace("<b>", "").replace("</b>", "")
+            original_image_url = item.get("image", "")
+
+            # 이미지 URL을 프록시로 변환 (네이버 보안 우회)
+            from urllib.parse import quote
+            proxy_image_url = f"/product-image?url={quote(original_image_url, safe='')}" if original_image_url else ""
 
             product = {
                 "id": str(item.get("productId", str(uuid.uuid4()))),
                 "name": name,
                 "brand": item.get("brand", "미지정"),
                 "price": int(item.get("lprice", 0)),
-                "imageUrl": item.get("image", ""),
+                "imageUrl": proxy_image_url,
                 "category": category or "전체",
                 "sizes": ["XS", "S", "M", "L", "XL"],  # 기본값
             }
@@ -1396,6 +1401,40 @@ async def search_products(
             "error": f"검색 실패: {str(e)}",
             "items": [],
         }
+
+
+# ── 이미지 프록시 (네이버 쇼핑 이미지 직접 로드 우회) ────────────────────
+@app.get("/product-image")
+async def proxy_image(url: str):
+    """
+    외부 이미지를 프록시로 제공
+
+    요청 예시: /image/proxy?url=https://shopping-phinf.pstatic.net/main_5330439/...
+    """
+    if not url:
+        return {"error": "URL이 필요합니다"}
+
+    try:
+        # User-Agent 헤더 추가 (네이버 서버가 봇 차단 안 함)
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        }
+
+        response = requests.get(url, headers=headers, timeout=10)
+        response.raise_for_status()
+
+        # 이미지 데이터를 직접 반환
+        from fastapi.responses import StreamingResponse
+        return StreamingResponse(
+            iter([response.content]),
+            media_type=response.headers.get("content-type", "image/jpeg"),
+            headers={
+                "Cache-Control": "public, max-age=86400",  # 24시간 캐시
+            }
+        )
+    except Exception as e:
+        print(f"[이미지 프록시 에러] {e}")
+        return {"error": f"이미지 로드 실패: {str(e)}"}
 
 
 # ── 관리자 초기화 (한 번만 실행) ────────────────────────────────────────
