@@ -1306,6 +1306,106 @@ def recommend_outfit(
         }
 
 
+# ── 날씨 기반 추천 상품 (네이버 쇼핑 API) ────────────────────────────────────────
+@app.get("/recommend-outfit-products")
+async def recommend_outfit_products(
+    temperature: float,
+    weather_status: str,
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+    city: str = "Seongnam",
+):
+    """
+    날씨에 따라 추천 상품을 네이버 쇼핑 API에서 검색
+
+    요청 예시: /recommend-outfit-products?temperature=15&weather_status=맑음
+    응답: {
+        "items": [Product, Product, ...],  # 5~8개 상품
+        "theme": "🍃 선선한 날씨 · 레이어드 캐주얼"
+    }
+    """
+
+    if not NAVER_CLIENT_ID or not NAVER_CLIENT_SECRET:
+        return {
+            "error": "네이버 API 키가 설정되지 않았습니다",
+            "items": [],
+            "theme": ""
+        }
+
+    # 온도에 따라 카테고리와 테마 결정
+    if temperature >= 25:
+        theme = "🌞 더운 날씨 · 시원한 여름 룩"
+        categories = ["반팔 셔츠", "반바지", "스니커즈", "선글라스"]
+    elif temperature >= 15:
+        theme = "🍃 선선한 날씨 · 레이어드 캐주얼"
+        categories = ["긴팔 셔츠", "청바지", "얇은 재킷", "운동화"]
+    elif temperature >= 5:
+        theme = "🍂 쌀쌀한 날씨 · 따뜻한 레이어링"
+        categories = ["스웨터", "청바지", "코트", "부츠"]
+    else:
+        theme = "🧊 추운 날씨 · 두꺼운 방한 코디"
+        categories = ["두꺼운 니트", "겨울 팬츠", "패딩", "겨울 부츠"]
+
+    all_items = []
+
+    try:
+        headers = {
+            "X-Naver-Client-Id": NAVER_CLIENT_ID,
+            "X-Naver-Client-Secret": NAVER_CLIENT_SECRET,
+        }
+
+        # 각 카테고리별로 상품 검색
+        for category_query in categories:
+            params = {
+                "query": category_query,
+                "display": 5,
+                "start": 1,
+                "sort": "sim",
+            }
+
+            response = requests.get(NAVER_SHOPPING_URL, headers=headers, params=params, timeout=10)
+            data = response.json()
+
+            # 첫 번째 결과만 선택 (상의, 하의, 아우터, 신발 순서)
+            if data.get("items"):
+                item = data["items"][0]
+                name = item.get("title", "").replace("<b>", "").replace("</b>", "")
+                original_image_url = item.get("image", "")
+
+                from urllib.parse import quote
+                proxy_image_url = f"/product-image?url={quote(original_image_url, safe='')}" if original_image_url else ""
+
+                product = {
+                    "id": str(item.get("productId", str(uuid.uuid4()))),
+                    "name": name,
+                    "brand": item.get("brand", "미지정"),
+                    "price": int(item.get("lprice", 0)),
+                    "imageUrl": proxy_image_url,
+                    "category": category_query.split()[0],  # "반팔 셔츠" → "반팔"
+                    "sizes": ["XS", "S", "M", "L", "XL"],
+                }
+                all_items.append(product)
+
+        return {
+            "items": all_items,
+            "theme": theme,
+        }
+
+    except requests.exceptions.Timeout:
+        return {
+            "error": "네이버 API 요청 타임아웃",
+            "items": [],
+            "theme": theme
+        }
+    except Exception as e:
+        print(f"[날씨 기반 추천 에러] {e}")
+        return {
+            "error": f"추천 실패: {str(e)}",
+            "items": [],
+            "theme": theme
+        }
+
+
 # ── 상품 검색 (네이버 쇼핑 API) ────────────────────────────────────────
 @app.get("/search/products")
 async def search_products(
