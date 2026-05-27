@@ -627,13 +627,19 @@ class _MainScreenState extends State<MainScreen> {
         '$_baseUrl/recommend-outfit-products?temperature=$temperature&weather_status=$weatherStatus&city=$_city',
       );
 
+      print('[API] 호출: $url');
+
       final response = await http.get(
         url,
         headers: {'Authorization': 'Bearer $_token'},
       );
 
+      print('[API] 상태 코드: ${response.statusCode}');
+      print('[API] 응답: ${response.body}');
+
       if (response.statusCode == 200) {
         final data = jsonDecode(utf8.decode(response.bodyBytes));
+        print('[API] 받은 상품 개수: ${data['items']?.length ?? 0}');
 
         setState(() {
           _recommendedOutfit = [];
@@ -650,12 +656,16 @@ class _MainScreenState extends State<MainScreen> {
             _recommendedOutfit.add(product);
           }
           _outfitTheme = data['theme'] ?? _outfitTheme;
+          print('[API] _recommendedOutfit 업데이트 완료 (${_recommendedOutfit.length}개)');
         });
       } else {
+        print('[API] 실패: 상태 코드 ${response.statusCode}');
+        print('[API] 폴백: 로컬 로직 사용');
         _buildOutfitFromWeather(temperature, weatherStatus);
       }
     } catch (e) {
       print('[날씨 기반 추천 에러] $e');
+      print('[API] 폴백: 로컬 로직 사용');
       _buildOutfitFromWeather(temperature, weatherStatus);
     }
   }

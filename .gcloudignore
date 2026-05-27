@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+venv/
+env/
+.venv
+*.egg
+
+# Environment
+.env
+.env.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Flutter build
+flutter/.dart_tool/
+flutter/build/
+.pub-cache/
+
+# Backend
+WeatherStyle/venv/
+WeatherStyle/__pycache__/
+WeatherStyle/.pytest_cache/
+
+# Git
+.git/
+.gitignore
+.gitattributes
+
+# Logs
+*.log
+
+# Test
+test.py
