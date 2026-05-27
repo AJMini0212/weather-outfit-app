@@ -12,6 +12,10 @@ from google import genai
 from google.genai import types
 from google.cloud import storage as gcs
 from sqlalchemy.orm import Session
+from dotenv import load_dotenv
+
+# .env 파일 로드
+load_dotenv()
 
 from database import get_db, engine
 from models import User, PromptTemplate, ClosetItem, Base
