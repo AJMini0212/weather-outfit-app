@@ -432,6 +432,10 @@ class _MainScreenState extends State<MainScreen> {
   OutfitRecommendation? _outfitRecommendation;
   bool _outfitLoading = false;
 
+  // AI 날씨 기반 추천 코디
+  List<Product> _recommendedOutfit = [];
+  String _outfitTheme = '';
+
   // 날씨 상세 데이터 (날씨 탭에서 사용)
   double _humidity = 0.0;
   double _windSpeed = 0.0;
@@ -547,6 +551,74 @@ class _MainScreenState extends State<MainScreen> {
         _wishlist.add(product.id);
       }
     });
+  }
+
+  // ==========================================
+  // 👗 [OUTFIT] 날씨 기반 코디 추천
+  // ==========================================
+  void _buildOutfitFromWeather(double temperature, String weatherStatus) {
+    final tops = _allProducts.where((p) => p.category == '상의').toList();
+    final bottoms = _allProducts.where((p) => p.category == '하의').toList();
+    final shoes = _allProducts.where((p) => p.category == '신발').toList();
+    final outers = _allProducts.where((p) => p.category == '아우터').toList();
+    final accessories = _allProducts
+        .where((p) => p.category == '악세서리')
+        .toList();
+
+    tops.shuffle();
+    bottoms.shuffle();
+    shoes.shuffle();
+    outers.shuffle();
+    accessories.shuffle();
+
+    final List<Product> outfit = [];
+
+    if (temperature >= 25) {
+      _outfitTheme = '🌞 더운 날씨 · 시원한 여름 룩';
+      if (tops.isNotEmpty) outfit.add(tops.first);
+      if (bottoms.isNotEmpty) outfit.add(bottoms.first);
+      if (shoes.isNotEmpty) outfit.add(shoes.first);
+      if (accessories.isNotEmpty) outfit.add(accessories.first);
+    } else if (temperature >= 15) {
+      _outfitTheme = '🍃 선선한 날씨 · 레이어드 캐주얼';
+      if (tops.isNotEmpty) outfit.add(tops.first);
+      if (bottoms.isNotEmpty) outfit.add(bottoms.first);
+      if (outers.isNotEmpty) outfit.add(outers.first);
+      if (shoes.isNotEmpty) outfit.add(shoes.first);
+    } else if (temperature >= 5) {
+      _outfitTheme = '🍂 쌀쌀한 날씨 · 따뜻한 레이어링';
+      if (tops.isNotEmpty) outfit.add(tops.first);
+      if (outers.isNotEmpty) outfit.add(outers.first);
+      if (bottoms.isNotEmpty) outfit.add(bottoms.first);
+      if (shoes.isNotEmpty) outfit.add(shoes.first);
+      if (accessories.isNotEmpty) outfit.add(accessories.first);
+    } else {
+      _outfitTheme = '🧊 추운 날씨 · 두꺼운 방한 코디';
+      if (tops.isNotEmpty) outfit.add(tops.first);
+      if (outers.length >= 2) {
+        outfit.add(outers[0]);
+        outfit.add(outers[1]);
+      } else if (outers.isNotEmpty) {
+        outfit.add(outers.first);
+      }
+      if (bottoms.isNotEmpty) outfit.add(bottoms.first);
+      if (shoes.isNotEmpty) outfit.add(shoes.first);
+      if (accessories.isNotEmpty) outfit.add(accessories.first);
+    }
+
+    _recommendedOutfit = outfit;
+  }
+
+  void _addOutfitToCart() {
+    for (final product in _recommendedOutfit) {
+      addToCart(product, product.sizes.isNotEmpty ? product.sizes.first : 'F');
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('${_recommendedOutfit.length}개 상품이 장바구니에 추가되었습니다.'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
   }
 
   // ==========================================
@@ -792,6 +864,9 @@ class _MainScreenState extends State<MainScreen> {
           }
           _isLoading = false; // 로딩 완료
         });
+
+        // 날씨 기반 AI 코디 조합 생성
+        _buildOutfitFromWeather(_temperature, _weatherStatus);
       } else {
         // 서버 응답 에러 (예: 500 에러)
         throw Exception('서버 응답 오류 (상태코드: ${response.statusCode})');
@@ -804,9 +879,6 @@ class _MainScreenState extends State<MainScreen> {
         _errorMessage = "서버와 연결할 수 없습니다. \n파이썬 서버가 켜져 있는지 확인해 주세요!";
       });
     }
-
-    // 옷 조합 추천 데이터도 함께 로드
-    _fetchOutfitRecommendation();
   }
 
   Future<void> _fetchOutfitRecommendation() async {
@@ -1159,7 +1231,6 @@ class _MainScreenState extends State<MainScreen> {
   // 🏠 [탭 0] 홈 화면 (OOTD) - 진짜 데이터 연동
   // ==========================================
   Widget _buildHomeScreen() {
-    // ⭐️ 오늘 날짜 가져오기 (intl 패키지 사용)
     String todayDate = DateFormat('yyyy년 M월 d일').format(DateTime.now());
 
     if (_isLoading) {
@@ -1183,7 +1254,7 @@ class _MainScreenState extends State<MainScreen> {
       onRefresh: fetchWeatherData,
       child: ListView(
         padding: const EdgeInsets.all(20),
-        physics: const AlwaysScrollableScrollPhysics(), // Pull-to-refresh 작동 보장
+        physics: const AlwaysScrollableScrollPhysics(),
         children: [
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1195,7 +1266,7 @@ class _MainScreenState extends State<MainScreen> {
               IconButton(
                 icon: const Icon(Icons.sync),
                 onPressed: fetchWeatherData,
-              ), // 새로고침 버튼
+              ),
             ],
           ),
           const SizedBox(height: 20),
@@ -1210,11 +1281,11 @@ class _MainScreenState extends State<MainScreen> {
                   Text(
                     todayDate,
                     style: const TextStyle(color: Colors.grey, fontSize: 14),
-                  ), // ⭐️ 진짜 오늘 날짜
+                  ),
                   Text(
                     _city,
                     style: const TextStyle(color: Colors.grey, fontSize: 14),
-                  ), // ⭐️ 진짜 도시명
+                  ),
                   const SizedBox(height: 10),
                   Text(
                     "${_temperature.toInt()}°",
@@ -1223,7 +1294,7 @@ class _MainScreenState extends State<MainScreen> {
                       fontWeight: FontWeight.w300,
                       height: 1.0,
                     ),
-                  ), // ⭐️ 진짜 온도
+                  ),
                 ],
               ),
               Column(
@@ -1233,7 +1304,7 @@ class _MainScreenState extends State<MainScreen> {
                   Text(
                     _weatherStatus,
                     style: const TextStyle(fontSize: 14),
-                  ), // ⭐️ 진짜 날씨 상태
+                  ),
                 ],
               ),
             ],
@@ -1244,29 +1315,38 @@ class _MainScreenState extends State<MainScreen> {
             "오늘의 추천 코디",
             style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
           ),
-          const SizedBox(height: 15),
+          const SizedBox(height: 6),
+          if (_outfitTheme.isNotEmpty)
+            Text(
+              _outfitTheme,
+              style: const TextStyle(fontSize: 13, color: Colors.grey),
+            ),
+          const SizedBox(height: 16),
 
-          // ⭐️ 파이썬 서버에서 받은 코디 사진
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: Image.network(
-              _ootdImageUrl,
-              height: 400,
-              width: double.infinity,
-              fit: BoxFit.cover,
-              errorBuilder: (context, error, stackTrace) => Container(
-                height: 400,
-                color: Colors.grey[100],
-                child: const Center(
-                  child: Icon(
-                    Icons.image_not_supported_outlined,
-                    size: 48,
-                    color: Colors.grey,
+          if (_recommendedOutfit.isEmpty)
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Image.network(
+                _ootdImageUrl,
+                height: 360,
+                width: double.infinity,
+                fit: BoxFit.cover,
+                errorBuilder: (context, error, stackTrace) => Container(
+                  height: 360,
+                  color: Colors.grey[100],
+                  child: const Center(
+                    child: Icon(
+                      Icons.image_not_supported_outlined,
+                      size: 48,
+                      color: Colors.grey,
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
+            )
+          else
+            _buildOutfitCards(),
+
           const SizedBox(height: 30),
 
           Row(
@@ -1320,7 +1400,7 @@ class _MainScreenState extends State<MainScreen> {
                     else
                       Expanded(
                         child: Text(
-                          _aiRecommendation, // ⭐️ 진짜 Gemini AI 코멘트!
+                          _aiRecommendation,
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 15,
@@ -1333,49 +1413,6 @@ class _MainScreenState extends State<MainScreen> {
               ],
             ),
           ),
-          const SizedBox(height: 30),
-
-          // 🛍️ 옷 조합 추천 섹션
-          if (_outfitRecommendation != null) ...[
-            const Text(
-              "옷장 기반 추천 코디",
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 12),
-
-            // 추천 이유 표시
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: Colors.blue.withOpacity(0.08),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.blue.withOpacity(0.3)),
-              ),
-              child: Text(
-                _outfitRecommendation!.explanation,
-                style: const TextStyle(fontSize: 13, height: 1.6),
-              ),
-            ),
-            const SizedBox(height: 16),
-
-            // 추천 옷들 그리드 (2열)
-            GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                childAspectRatio: 0.75,
-                crossAxisSpacing: 12,
-                mainAxisSpacing: 12,
-              ),
-              itemCount: _outfitRecommendation!.items.length,
-              itemBuilder: (context, index) {
-                final item = _outfitRecommendation!.items[index];
-                return _buildOutfitItemCard(item);
-              },
-            ),
-          ],
-
           const SizedBox(height: 20),
         ],
       ),
@@ -1383,64 +1420,255 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   // 옷 조합 추천 아이템 카드
-  Widget _buildOutfitItemCard(OutfitItem item) {
+  // ==========================================
+  // 👗 AI 코디 아이템 카드 위젯
+  // ==========================================
+  Widget _buildOutfitCards() {
+    final formatter = NumberFormat('#,###');
+    final categoryIcons = {
+      '상의': Icons.checkroom_outlined,
+      '하의': Icons.accessibility_new_outlined,
+      '아우터': Icons.layers_outlined,
+      '신발': Icons.directions_walk_outlined,
+      '악세서리': Icons.watch_outlined,
+    };
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Expanded(
-          child: Container(
-            width: double.infinity,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
-              color: Colors.grey[100],
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Image.network(
-                item.imageUrl.startsWith('http')
-                    ? item.imageUrl
-                    : '$_baseUrl${item.imageUrl}',
-                fit: BoxFit.cover,
-                errorBuilder: (context, error, stackTrace) => Container(
-                  color: Colors.grey[200],
-                  child: const Center(
-                    child: Icon(
-                      Icons.checkroom_outlined,
-                      color: Colors.grey,
-                      size: 28,
+        SizedBox(
+          height: 240,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            itemCount: _recommendedOutfit.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 12),
+            itemBuilder: (_, i) {
+              final product = _recommendedOutfit[i];
+              final isWished = _wishlist.contains(product.id);
+              return GestureDetector(
+                onTap: () => _showProductDetail(product),
+                child: Container(
+                  width: 150,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.black12),
+                    color: Colors.white,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Stack(
+                        children: [
+                          ClipRRect(
+                            borderRadius: const BorderRadius.vertical(
+                              top: Radius.circular(12),
+                            ),
+                            child: Image.network(
+                              '$_baseUrl${product.imageUrl}',
+                              height: 140,
+                              width: double.infinity,
+                              fit: BoxFit.cover,
+                              cacheWidth: 300,
+                              cacheHeight: 300,
+                              errorBuilder: (_, _, _) => Container(
+                                height: 140,
+                                color: Colors.grey[100],
+                                child: const Center(
+                                  child: Icon(
+                                    Icons.image_not_supported_outlined,
+                                    color: Colors.grey,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            top: 8,
+                            left: 8,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.7),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    categoryIcons[product.category] ??
+                                        Icons.category_outlined,
+                                    color: Colors.white,
+                                    size: 11,
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    product.category,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            top: 6,
+                            right: 6,
+                            child: GestureDetector(
+                              onTap: () {
+                                toggleWishlist(product);
+                                setState(() {});
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.all(5),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.9),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  isWished
+                                      ? Icons.favorite
+                                      : Icons.favorite_border,
+                                  color: isWished ? Colors.red : Colors.grey,
+                                  size: 16,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              product.brand,
+                              style: const TextStyle(
+                                fontSize: 10,
+                                color: Colors.grey,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              product.name,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '${formatter.format(product.price)}원',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 12),
+        Builder(
+          builder: (_) {
+            final total = _recommendedOutfit.fold<int>(
+              0,
+              (sum, p) => sum + p.price,
+            );
+            return Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        '코디 전체 합계',
+                        style: TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                      Text(
+                        '${formatter.format(total)}원',
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: Colors.black26),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                  ),
+                  onPressed: () {
+                    setState(() {
+                      _buildOutfitFromWeather(_temperature, _weatherStatus);
+                    });
+                  },
+                  icon: const Icon(
+                    Icons.refresh,
+                    size: 16,
+                    color: Colors.black87,
+                  ),
+                  label: const Text(
+                    '다른 코디',
+                    style: TextStyle(fontSize: 13, color: Colors.black87),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.black,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                  ),
+                  onPressed: () => _addOutfitToCart(),
+                  icon: const Icon(
+                    Icons.shopping_cart_outlined,
+                    size: 16,
+                    color: Colors.white,
+                  ),
+                  label: const Text(
+                    '전체 담기',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ),
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          item.category,
-          style: const TextStyle(
-            fontSize: 11,
-            color: Colors.grey,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
-        const SizedBox(height: 3),
-        Text(
-          item.color,
-          style: const TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-          ),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        const SizedBox(height: 2),
-        Text(
-          item.style,
-          style: const TextStyle(
-            fontSize: 11,
-            color: Colors.grey,
-          ),
+              ],
+            );
+          },
         ),
       ],
     );
