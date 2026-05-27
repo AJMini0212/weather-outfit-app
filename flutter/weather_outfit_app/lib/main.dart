@@ -362,6 +362,13 @@ class _MainScreenState extends State<MainScreen> {
   // 찜하기
   final Set<String> _wishlist = {};
 
+  // 상품 검색
+  List<Product> _searchResults = [];
+  int _currentPage = 1;
+  int _totalCount = 0;
+  String _lastQuery = '';
+  bool _isSearching = false;
+
   @override
   void dispose() {
     _searchController.dispose();
@@ -448,6 +455,53 @@ class _MainScreenState extends State<MainScreen> {
         _wishlist.add(product.id);
       }
     });
+  }
+
+  Future<void> searchProducts(String query, int page) async {
+    if (query.isEmpty) {
+      setState(() => _searchResults = []);
+      return;
+    }
+
+    setState(() => _isSearching = true);
+
+    try {
+      final url = Uri.parse(
+        '$_baseUrl/search/products?query=$query&category=$_selectedCategory&page=$page'
+      );
+      final response = await http.get(url);
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(utf8.decode(response.bodyBytes));
+
+        setState(() {
+          if (page == 1) {
+            _searchResults = [];
+            _currentPage = 1;
+          }
+
+          for (var item in data['items']) {
+            _searchResults.add(Product(
+              id: item['id'] as String,
+              name: item['name'] as String,
+              brand: item['brand'] as String,
+              price: item['price'] as int,
+              imageUrl: item['imageUrl'] as String,
+              category: item['category'] as String,
+              sizes: List<String>.from(item['sizes'] as List),
+            ));
+          }
+
+          _totalCount = data['totalCount'] as int;
+          _lastQuery = query;
+          _currentPage = page;
+        });
+      }
+    } catch (e) {
+      setState(() => _errorMessage = '검색 실패: $e');
+    } finally {
+      setState(() => _isSearching = false);
+    }
   }
 
   // ==========================================
@@ -1545,14 +1599,11 @@ class _MainScreenState extends State<MainScreen> {
   // --- 나머지 탭 (검색, 장바구니, 마이) 화면은 기존 도면 UI 유지 (데이터 연동 안 함) ---
 
   Widget _buildSearchScreen() {
-    final filteredProducts = _allProducts.where((p) {
-      final matchQuery =
-          _searchQuery.isEmpty ||
-          p.name.contains(_searchQuery) ||
-          p.brand.contains(_searchQuery);
+    // 검색 결과가 있으면 필터링, 없으면 빈 리스트
+    final displayProducts = _searchResults.where((p) {
       final matchCategory =
           _selectedCategory == '전체' || p.category == _selectedCategory;
-      return matchQuery && matchCategory;
+      return matchCategory;
     }).toList();
 
     return Column(
@@ -1569,41 +1620,76 @@ class _MainScreenState extends State<MainScreen> {
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: 14),
-              TextField(
-                controller: _searchController,
-                decoration: InputDecoration(
-                  hintText: '상품명 또는 브랜드를 검색해보세요',
-                  hintStyle: const TextStyle(color: Colors.grey, fontSize: 14),
-                  prefixIcon: const Icon(Icons.search, color: Colors.grey),
-                  suffixIcon: _searchQuery.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.close, color: Colors.grey),
-                          onPressed: () {
-                            _searchController.clear();
-                            setState(() => _searchQuery = '');
-                          },
-                        )
-                      : null,
-                  filled: true,
-                  fillColor: Colors.grey[100],
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    borderSide: BorderSide.none,
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _searchController,
+                      decoration: InputDecoration(
+                        hintText: '상품명 또는 브랜드를 검색해보세요',
+                        hintStyle: const TextStyle(color: Colors.grey, fontSize: 14),
+                        prefixIcon: const Icon(Icons.search, color: Colors.grey),
+                        suffixIcon: _searchQuery.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.close, color: Colors.grey),
+                                onPressed: () {
+                                  _searchController.clear();
+                                  setState(() {
+                                    _searchQuery = '';
+                                    _searchResults = [];
+                                  });
+                                },
+                              )
+                            : null,
+                        filled: true,
+                        fillColor: Colors.grey[100],
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide.none,
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      onChanged: (v) => setState(() => _searchQuery = v),
+                      onSubmitted: (v) {
+                        if (v.trim().isNotEmpty) {
+                          searchProducts(v.trim(), 1);
+                          setState(() {
+                            _recentSearches.remove(v.trim());
+                            _recentSearches.insert(0, v.trim());
+                            if (_recentSearches.length > 10) {
+                              _recentSearches.removeLast();
+                            }
+                          });
+                        }
+                      },
+                    ),
                   ),
-                  contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                ),
-                onChanged: (v) => setState(() => _searchQuery = v),
-                onSubmitted: (v) {
-                  if (v.trim().isNotEmpty) {
-                    setState(() {
-                      _recentSearches.remove(v.trim());
-                      _recentSearches.insert(0, v.trim());
-                      if (_recentSearches.length > 10) {
-                        _recentSearches.removeLast();
-                      }
-                    });
-                  }
-                },
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    onPressed: _searchQuery.isEmpty
+                        ? null
+                        : () {
+                            searchProducts(_searchQuery, 1);
+                            setState(() {
+                              _recentSearches.remove(_searchQuery);
+                              _recentSearches.insert(0, _searchQuery);
+                              if (_recentSearches.length > 10) {
+                                _recentSearches.removeLast();
+                              }
+                            });
+                          },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.black,
+                      foregroundColor: Colors.white,
+                      disabledBackgroundColor: Colors.grey[300],
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                    ),
+                    child: const Text('검색'),
+                  ),
+                ],
               ),
             ],
           ),
@@ -1647,8 +1733,8 @@ class _MainScreenState extends State<MainScreen> {
           ),
         ),
 
-        // 최근 검색어 (검색어 없을 때만)
-        if (_searchQuery.isEmpty && _recentSearches.isNotEmpty) ...[
+        // 최근 검색어 (검색 결과가 없을 때만)
+        if (_searchResults.isEmpty && _recentSearches.isNotEmpty) ...[
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
             child: Row(
@@ -1677,7 +1763,11 @@ class _MainScreenState extends State<MainScreen> {
                 return GestureDetector(
                   onTap: () {
                     _searchController.text = tag;
-                    setState(() => _searchQuery = tag);
+                    searchProducts(tag, 1);
+                    setState(() {
+                      _recentSearches.remove(tag);
+                      _recentSearches.insert(0, tag);
+                    });
                   },
                   child: Chip(
                     label: Text(tag, style: const TextStyle(fontSize: 13)),
@@ -1699,16 +1789,31 @@ class _MainScreenState extends State<MainScreen> {
 
         const SizedBox(height: 8),
 
-        // 상품 그리드
-        Expanded(
-          child: filteredProducts.isEmpty
-              ? const Center(
-                  child: Text(
-                    '검색 결과가 없습니다.',
-                    style: TextStyle(color: Colors.grey),
-                  ),
-                )
-              : GridView.builder(
+        // 상품 그리드 + 로딩 상태
+        if (_isSearching)
+          Expanded(
+            child: Center(
+              child: CircularProgressIndicator(color: Colors.grey[600]),
+            ),
+          )
+        else if (displayProducts.isEmpty)
+          Expanded(
+            child: Center(
+              child: Text(
+                _searchResults.isEmpty
+                    ? '검색 결과를 나타낼 상품이 없습니다'
+                    : '선택한 카테고리에 상품이 없습니다',
+                style: const TextStyle(color: Colors.grey),
+              ),
+            ),
+          )
+        else
+          Expanded(
+            child: ListView(
+              children: [
+                GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                   gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: 2,
@@ -1716,10 +1821,28 @@ class _MainScreenState extends State<MainScreen> {
                     crossAxisSpacing: 12,
                     mainAxisSpacing: 16,
                   ),
-                  itemCount: filteredProducts.length,
-                  itemBuilder: (_, i) => _buildProductCard(filteredProducts[i]),
+                  itemCount: displayProducts.length,
+                  itemBuilder: (_, i) => _buildProductCard(displayProducts[i]),
                 ),
-        ),
+                // 페이지네이션 버튼
+                if (_currentPage * 20 < _totalCount) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                    child: ElevatedButton(
+                      onPressed: () {
+                        searchProducts(_lastQuery, _currentPage + 1);
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.black,
+                        foregroundColor: Colors.white,
+                      ),
+                      child: const Text('더보기'),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
       ],
     );
   }

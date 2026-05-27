@@ -47,6 +47,9 @@ app.add_middleware(
 # API 키를 환경변수에서 읽기 (Cloud Run 배포용)
 OWM_API_KEY = os.getenv("OWM_API_KEY", "REMOVED_OWM_API_KEY")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "REMOVED_GEMINI_API_KEY")
+NAVER_CLIENT_ID = os.getenv("NAVER_CLIENT_ID", "")
+NAVER_CLIENT_SECRET = os.getenv("NAVER_CLIENT_SECRET", "")
+NAVER_SHOPPING_URL = "https://openapi.naver.com/v1/search/shop.json"
 client = genai.Client(api_key=GEMINI_API_KEY)
 
 # Google Cloud Storage 설정
@@ -1296,6 +1299,102 @@ def recommend_outfit(
             "message": f"옷 조합 추천 중 오류가 발생했습니다.",
             "error_code": "OUTFIT_RECOMMENDATION_ERROR",
             "error_detail": str(e)
+        }
+
+
+# ── 상품 검색 (네이버 쇼핑 API) ────────────────────────────────────────
+@app.get("/search/products")
+async def search_products(
+    query: str,
+    category: Optional[str] = None,
+    page: int = 1,
+    display: int = 20,
+):
+    """
+    네이버 쇼핑 API를 통해 상품 검색
+
+    요청 예시: /search/products?query=셔츠&category=상의&page=1
+    응답: {
+        "items": [
+            {
+                "id": "unique_id",
+                "name": "상품명",
+                "brand": "브랜드",
+                "price": 29900,
+                "imageUrl": "https://...",
+                "category": "상의",
+                "sizes": ["XS", "S", "M", "L", "XL"]
+            },
+            ...
+        ],
+        "totalCount": 1000,
+        "currentPage": 1
+    }
+    """
+
+    if not query or not query.strip():
+        return {
+            "items": [],
+            "totalCount": 0,
+            "currentPage": 1,
+            "pageSize": display,
+        }
+
+    if not NAVER_CLIENT_ID or not NAVER_CLIENT_SECRET:
+        return {
+            "error": "네이버 API 키가 설정되지 않았습니다",
+            "items": [],
+        }
+
+    try:
+        headers = {
+            "X-Naver-Client-Id": NAVER_CLIENT_ID,
+            "X-Naver-Client-Secret": NAVER_CLIENT_SECRET,
+        }
+        params = {
+            "query": query,
+            "display": display,
+            "start": (page - 1) * display + 1,
+            "sort": "sim",  # 정확도 순
+        }
+
+        response = requests.get(NAVER_SHOPPING_URL, headers=headers, params=params, timeout=10)
+        data = response.json()
+
+        # 응답 변환 (네이버 API → Product 모델)
+        items = []
+        for item in data.get("items", []):
+            # HTML 태그 제거
+            name = item.get("title", "").replace("<b>", "").replace("</b>", "")
+
+            product = {
+                "id": str(item.get("productId", str(uuid.uuid4()))),
+                "name": name,
+                "brand": item.get("brand", "미지정"),
+                "price": int(item.get("lprice", 0)),
+                "imageUrl": item.get("image", ""),
+                "category": category or "전체",
+                "sizes": ["XS", "S", "M", "L", "XL"],  # 기본값
+            }
+            items.append(product)
+
+        return {
+            "items": items,
+            "totalCount": data.get("total", 0),
+            "currentPage": page,
+            "pageSize": display,
+        }
+
+    except requests.exceptions.Timeout:
+        return {
+            "error": "네이버 API 요청 타임아웃",
+            "items": [],
+        }
+    except Exception as e:
+        print(f"[검색 에러] {e}")
+        return {
+            "error": f"검색 실패: {str(e)}",
+            "items": [],
         }
 
 

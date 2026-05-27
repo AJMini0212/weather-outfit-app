@@ -59,7 +59,9 @@
       "Bash(timeout 180 flutter build web)",
       "PowerShell(head *)",
       "Bash(findstr /N \"_buildSearchScreen\" lib/main.dart)",
-      "PowerShell(cd \"C:\\\\2\\\\Weather\\\\flutter\\\\weather_outfit_app\\\\lib\"; \\(Get-Content main.dart -Raw\\) | Select-String -Pattern '_buildSearchScreen' -Context 2)"
+      "PowerShell(cd \"C:\\\\2\\\\Weather\\\\flutter\\\\weather_outfit_app\\\\lib\"; \\(Get-Content main.dart -Raw\\) | Select-String -Pattern '_buildSearchScreen' -Context 2)",
+      "Bash(Get-ChildItem -Path \"C:\\\\2\\\\Weather\" -Directory)",
+      "Bash(Select-Object -ExpandProperty Name)"
     ]
   }
 }
