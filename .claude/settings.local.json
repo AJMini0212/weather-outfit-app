@@ -64,7 +64,8 @@
       "Bash(Select-Object -ExpandProperty Name)",
       "Bash(export NAVER_CLIENT_ID=\"REMOVED_NAVER_CLIENT_ID\")",
       "Bash(export NAVER_CLIENT_SECRET=\"REMOVED_NAVER_CLIENT_SECRET\")",
-      "Bash(timeout 60 uvicorn main:app --reload --host 127.0.0.1 --port 8000)"
+      "Bash(timeout 60 uvicorn main:app --reload --host 127.0.0.1 --port 8000)",
+      "Bash(echo \"   cd C:\\\\\\\\2\\\\\\\\Weather\\\\\\\\flutter\\\\\\\\weather_outfit_app\")"
     ]
   }
 }
