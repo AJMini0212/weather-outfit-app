@@ -81,7 +81,8 @@
       "Bash(docker tag *)",
       "Bash(netstat -ano)",
       "Bash(pkill *)",
-      "PowerShell(Stop-Process *)"
+      "PowerShell(Stop-Process *)",
+      "Read(//tmp/**)"
     ]
   }
 }
