@@ -621,6 +621,45 @@ class _MainScreenState extends State<MainScreen> {
     );
   }
 
+  Future<void> _fetchOutfitProducts(double temperature, String weatherStatus) async {
+    try {
+      final Uri url = Uri.parse(
+        '$_baseUrl/recommend-outfit-products?temperature=$temperature&weather_status=$weatherStatus&city=$_city',
+      );
+
+      final response = await http.get(
+        url,
+        headers: {'Authorization': 'Bearer $_token'},
+      );
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(utf8.decode(response.bodyBytes));
+
+        setState(() {
+          _recommendedOutfit = [];
+          for (var item in data['items'] ?? []) {
+            final product = Product(
+              id: item['id'] as String,
+              name: item['name'] as String,
+              brand: item['brand'] as String,
+              price: item['price'] as int,
+              imageUrl: item['imageUrl'] as String,
+              category: item['category'] as String,
+              sizes: List<String>.from(item['sizes'] as List? ?? ['F']),
+            );
+            _recommendedOutfit.add(product);
+          }
+          _outfitTheme = data['theme'] ?? _outfitTheme;
+        });
+      } else {
+        _buildOutfitFromWeather(temperature, weatherStatus);
+      }
+    } catch (e) {
+      print('[날씨 기반 추천 에러] $e');
+      _buildOutfitFromWeather(temperature, weatherStatus);
+    }
+  }
+
   // ==========================================
   // 📦 [ORDER] 주문 생성
   // ==========================================
@@ -865,8 +904,8 @@ class _MainScreenState extends State<MainScreen> {
           _isLoading = false; // 로딩 완료
         });
 
-        // 날씨 기반 AI 코디 조합 생성
-        _buildOutfitFromWeather(_temperature, _weatherStatus);
+        // 날씨 기반 네이버 API 상품 추천 조회
+        _fetchOutfitProducts(_temperature, _weatherStatus);
       } else {
         // 서버 응답 에러 (예: 500 에러)
         throw Exception('서버 응답 오류 (상태코드: ${response.statusCode})');
@@ -1624,11 +1663,7 @@ class _MainScreenState extends State<MainScreen> {
                       vertical: 10,
                     ),
                   ),
-                  onPressed: () {
-                    setState(() {
-                      _buildOutfitFromWeather(_temperature, _weatherStatus);
-                    });
-                  },
+                  onPressed: () => _fetchOutfitProducts(_temperature, _weatherStatus),
                   icon: const Icon(
                     Icons.refresh,
                     size: 16,
