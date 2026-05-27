@@ -1251,6 +1251,153 @@ class _MainScreenState extends State<MainScreen> {
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
+        // 도시 검색 섹션
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '도시 검색',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 12),
+            // 도시 입력 필드
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _cityController,
+                    decoration: InputDecoration(
+                      hintText: '도시명 입력 (예: Seoul)',
+                      hintStyle:
+                          const TextStyle(color: Colors.grey, fontSize: 14),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 12,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton(
+                  onPressed: () {
+                    final city = _cityController.text.trim();
+                    if (city.isNotEmpty) {
+                      _saveCityToPreferences(city);
+                      setState(() => _city = city);
+                      fetchWeatherData();
+                      _cityController.clear();
+                    }
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.black,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                  ),
+                  child: const Text('검색'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            // 즐겨찾기 도시
+            if (_favoriteCities.isNotEmpty) ...[
+              const Text(
+                '즐겨찾기',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                children: _favoriteCities
+                    .map((city) => GestureDetector(
+                          onLongPress: () =>
+                              _toggleFavoriteCity(city),
+                          onTap: () {
+                            _saveCityToPreferences(city);
+                            setState(() => _city = city);
+                            fetchWeatherData();
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black,
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.star,
+                                  color: Colors.white,
+                                  size: 14,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  city,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ))
+                    .toList(),
+              ),
+              const SizedBox(height: 12),
+            ],
+            // 최근 검색 도시
+            if (_recentCities.isNotEmpty) ...[
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    '최근 검색',
+                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                  GestureDetector(
+                    onTap: () => setState(() => _recentCities.clear()),
+                    child: const Text(
+                      '전체삭제',
+                      style: TextStyle(fontSize: 11, color: Colors.grey),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                children: _recentCities
+                    .map((city) => GestureDetector(
+                          onTap: () {
+                            _saveCityToPreferences(city);
+                            setState(() => _city = city);
+                            fetchWeatherData();
+                          },
+                          onLongPress: () =>
+                              _toggleFavoriteCity(city),
+                          child: Chip(
+                            label: Text(city),
+                            onDeleted: () =>
+                                setState(() => _recentCities.remove(city)),
+                          ),
+                        ))
+                    .toList(),
+              ),
+            ],
+          ],
+        ),
+        const Divider(height: 40, color: Colors.black12),
+
         const Text(
           "날씨",
           style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
@@ -1411,156 +1558,6 @@ class _MainScreenState extends State<MainScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 도시 검색 섹션
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                '도시 검색',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 12),
-              // 도시 입력 필드
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _cityController,
-                      decoration: InputDecoration(
-                        hintText: '도시명 입력 (예: Seoul)',
-                        hintStyle:
-                            const TextStyle(color: Colors.grey, fontSize: 14),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 12,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  ElevatedButton(
-                    onPressed: () {
-                      final city = _cityController.text.trim();
-                      if (city.isNotEmpty) {
-                        _saveCityToPreferences(city);
-                        setState(() => _city = city);
-                        fetchWeatherData();
-                        _cityController.clear();
-                      }
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.black,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
-                      ),
-                    ),
-                    child: const Text('검색'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              // 즐겨찾기 도시
-              if (_favoriteCities.isNotEmpty) ...[
-                const Text(
-                  '즐겨찾기',
-                  style: TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  children: _favoriteCities
-                      .map((city) => GestureDetector(
-                            onLongPress: () =>
-                                _toggleFavoriteCity(city),
-                            onTap: () {
-                              _saveCityToPreferences(city);
-                              setState(() => _city = city);
-                        fetchWeatherData();
-                            },
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 6,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.black,
-                                borderRadius: BorderRadius.circular(16),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(
-                                    Icons.star,
-                                    color: Colors.white,
-                                    size: 14,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    city,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ))
-                      .toList(),
-                ),
-                const SizedBox(height: 12),
-              ],
-              // 최근 검색 도시
-              if (_recentCities.isNotEmpty) ...[
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      '최근 검색',
-                      style: TextStyle(fontSize: 12, color: Colors.grey),
-                    ),
-                    GestureDetector(
-                      onTap: () => setState(() => _recentCities.clear()),
-                      child: const Text(
-                        '전체삭제',
-                        style: TextStyle(fontSize: 11, color: Colors.grey),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  children: _recentCities
-                      .map((city) => GestureDetector(
-                            onTap: () {
-                              _saveCityToPreferences(city);
-                              setState(() => _city = city);
-                        fetchWeatherData();
-                            },
-                            onLongPress: () =>
-                                _toggleFavoriteCity(city),
-                            child: Chip(
-                              label: Text(city),
-                              onDeleted: () =>
-                                  setState(() => _recentCities.remove(city)),
-                            ),
-                          ))
-                      .toList(),
-                ),
-              ],
-            ],
-          ),
-        ),
-        const Divider(height: 1, color: Colors.black12),
-
         // 상품 검색 섹션
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
