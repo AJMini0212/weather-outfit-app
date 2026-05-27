@@ -1966,10 +1966,12 @@ class _MainScreenState extends State<MainScreen> {
                     ClipRRect(
                       borderRadius: BorderRadius.circular(12),
                       child: Image.network(
-                        product.imageUrl,
+                        '$_baseUrl${product.imageUrl}',
                         height: 280,
                         width: double.infinity,
                         fit: BoxFit.cover,
+                        cacheWidth: 600,
+                        cacheHeight: 600,
                         errorBuilder: (_, _, _) => Container(
                           height: 280,
                           color: Colors.grey[100],
@@ -2240,10 +2242,12 @@ class _MainScreenState extends State<MainScreen> {
           ClipRRect(
             borderRadius: BorderRadius.circular(8),
             child: Image.network(
-              item.product.imageUrl,
+              '$_baseUrl${item.product.imageUrl}',
               width: 80,
               height: 80,
               fit: BoxFit.cover,
+              cacheWidth: 160,
+              cacheHeight: 160,
               errorBuilder: (_, _, _) => Container(
                 width: 80,
                 height: 80,
@@ -4149,10 +4153,12 @@ class _WishlistScreenState extends State<WishlistScreen> {
                             ClipRRect(
                               borderRadius: BorderRadius.circular(8),
                               child: Image.network(
-                                product.imageUrl,
+                                '$_baseUrl${product.imageUrl}',
                                 width: 70,
                                 height: 70,
                                 fit: BoxFit.cover,
+                                cacheWidth: 140,
+                                cacheHeight: 140,
                                 errorBuilder: (_, __, ___) => Container(
                                   width: 70,
                                   height: 70,
