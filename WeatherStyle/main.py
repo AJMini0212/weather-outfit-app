@@ -1392,7 +1392,7 @@ async def recommend_outfit_products(
                 name = item.get("title", "").replace("<b>", "").replace("</b>", "")
                 original_image_url = item.get("image", "")
 
-                proxy_image_url = f"/product-image?url={quote(original_image_url, safe='')}" if original_image_url else ""
+                proxy_image_url = f"/product-image?url={quote(original_image_url, safe='')}&w=500" if original_image_url else ""
 
                 product = {
                     "id": str(item.get("productId", str(uuid.uuid4()))),
@@ -1486,8 +1486,7 @@ async def search_products(
             original_image_url = item.get("image", "")
 
             # 이미지 URL을 프록시로 변환 (네이버 보안 우회)
-            from urllib.parse import quote
-            proxy_image_url = f"/product-image?url={quote(original_image_url, safe='')}" if original_image_url else ""
+            proxy_image_url = f"/product-image?url={quote(original_image_url, safe='')}&w=500" if original_image_url else ""
 
             product = {
                 "id": str(item.get("productId", str(uuid.uuid4()))),
@@ -1522,11 +1521,13 @@ async def search_products(
 
 # ── 이미지 프록시 (네이버 쇼핑 이미지 직접 로드 우회) ────────────────────
 @app.get("/product-image")
-async def proxy_image(url: str):
+async def proxy_image(url: str, w: int = 0):
     """
-    외부 이미지를 프록시로 제공
+    외부 이미지를 프록시로 제공 (선택적 다운스케일/압축)
 
-    요청 예시: /image/proxy?url=https://shopping-phinf.pstatic.net/main_5330439/...
+    요청 예시: /product-image?url=https://shopping-phinf.pstatic.net/...&w=500
+    - w > 0 이면 해당 최대 너비로 다운스케일 후 JPEG(quality 82)로 재인코딩해
+      전송량을 줄인다. 처리 실패 시 원본을 그대로 반환.
     """
     if not url:
         return {"error": "URL이 필요합니다"}
@@ -1540,14 +1541,32 @@ async def proxy_image(url: str):
         response = requests.get(url, headers=headers, timeout=10)
         response.raise_for_status()
 
-        # 이미지 데이터를 직접 반환
-        from fastapi.responses import StreamingResponse
-        return StreamingResponse(
-            iter([response.content]),
-            media_type=response.headers.get("content-type", "image/jpeg"),
+        content = response.content
+        content_type = response.headers.get("content-type", "image/jpeg")
+
+        # 리사이즈 요청 시 Pillow로 다운스케일 + JPEG 재인코딩
+        if w and w > 0:
+            try:
+                img = Image.open(io.BytesIO(content))
+                if img.width > w:
+                    ratio = w / img.width
+                    img = img.resize((w, int(img.height * ratio)), Image.LANCZOS)
+                if img.mode in ("RGBA", "P", "LA"):
+                    img = img.convert("RGB")
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=82, optimize=True)
+                content = buf.getvalue()
+                content_type = "image/jpeg"
+            except Exception as e:
+                print(f"[이미지 리사이즈 실패, 원본 반환] {e}")
+
+        from fastapi.responses import Response
+        return Response(
+            content=content,
+            media_type=content_type,
             headers={
                 "Cache-Control": "public, max-age=86400",  # 24시간 캐시
-            }
+            },
         )
     except Exception as e:
         print(f"[이미지 프록시 에러] {e}")
