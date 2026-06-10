@@ -7,6 +7,8 @@ from fastapi.requests import Request
 from typing import Optional
 from pydantic import BaseModel
 import requests, os, uuid, json, io, random, time
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote
 from PIL import Image
 from google import genai
 from google.genai import types
@@ -1306,6 +1308,36 @@ def recommend_outfit(
         }
 
 
+# ── 네이버 쇼핑 카테고리 풀 캐시 ────────────────────────────────────────────────
+# 카테고리별 검색 결과(풀)를 TTL 동안 캐시. "다른 코디"는 풀에서 random.choice로 다양성 유지.
+_naver_pool_cache: dict[str, tuple[float, list]] = {}  # category -> (만료시각, [items])
+_NAVER_CACHE_TTL = 600  # 10분
+
+
+def _fetch_naver_pool(category_query: str) -> list:
+    """카테고리별 네이버 쇼핑 결과 풀을 가져온다 (이미지 있는 상품만, TTL 캐시)."""
+    now = time.time()
+    cached = _naver_pool_cache.get(category_query)
+    if cached and cached[0] > now:
+        return cached[1]
+
+    headers = {
+        "X-Naver-Client-Id": NAVER_CLIENT_ID,
+        "X-Naver-Client-Secret": NAVER_CLIENT_SECRET,
+    }
+    params = {"query": category_query, "display": 100, "start": 1, "sort": "sim"}
+    try:
+        response = requests.get(NAVER_SHOPPING_URL, headers=headers, params=params, timeout=10)
+        items = [it for it in (response.json().get("items") or []) if it.get("image")]
+    except Exception as e:
+        print(f"[네이버 풀 조회 실패] {category_query}: {e}")
+        # 실패 시 기존 캐시(만료됐더라도)라도 재사용
+        return cached[1] if cached else []
+
+    _naver_pool_cache[category_query] = (now + _NAVER_CACHE_TTL, items)
+    return items
+
+
 # ── 날씨 기반 추천 상품 (네이버 쇼핑 API) ────────────────────────────────────────
 @app.get("/recommend-outfit-products")
 async def recommend_outfit_products(
@@ -1349,31 +1381,17 @@ async def recommend_outfit_products(
     all_items = []
 
     try:
-        headers = {
-            "X-Naver-Client-Id": NAVER_CLIENT_ID,
-            "X-Naver-Client-Secret": NAVER_CLIENT_SECRET,
-        }
+        # 카테고리별 풀을 병렬로 조회 (순차 4회 → 동시 4회로 단축, 캐시 적중 시 네트워크 0)
+        with ThreadPoolExecutor(max_workers=len(categories)) as executor:
+            pools = list(executor.map(_fetch_naver_pool, categories))
 
-        # 각 카테고리별로 상품 검색
-        for category_query in categories:
-            # 무작위 시작 위치로 다양한 상품을 가져옴 ("다른 코디" 버튼 시 매번 다른 결과)
-            params = {
-                "query": category_query,
-                "display": 20,
-                "start": random.randint(1, 41),  # 1~60위 범위에서 무작위 페이지
-                "sort": "sim",
-            }
-
-            response = requests.get(NAVER_SHOPPING_URL, headers=headers, params=params, timeout=10)
-            data = response.json()
-
-            # 가져온 결과 중 무작위로 하나 선택 (매 호출마다 다른 코디)
-            if data.get("items"):
-                item = random.choice(data["items"])
+        # 각 카테고리 풀에서 무작위로 하나 선택 (매 호출마다 다른 코디)
+        for category_query, pool in zip(categories, pools):
+            if pool:
+                item = random.choice(pool)
                 name = item.get("title", "").replace("<b>", "").replace("</b>", "")
                 original_image_url = item.get("image", "")
 
-                from urllib.parse import quote
                 proxy_image_url = f"/product-image?url={quote(original_image_url, safe='')}" if original_image_url else ""
 
                 product = {
@@ -1392,12 +1410,6 @@ async def recommend_outfit_products(
             "theme": theme,
         }
 
-    except requests.exceptions.Timeout:
-        return {
-            "error": "네이버 API 요청 타임아웃",
-            "items": [],
-            "theme": theme
-        }
     except Exception as e:
         print(f"[날씨 기반 추천 에러] {e}")
         return {
