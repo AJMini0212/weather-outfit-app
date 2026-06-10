@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:http/http.dart' as http;
 import 'dart:convert';
 import 'dart:math';
@@ -357,6 +358,18 @@ void main() async {
   runApp(const WeatherStyleApp());
 }
 
+// 마우스/트랙패드 드래그로도 스크롤 가능하게 하는 ScrollBehavior
+// (웹/데스크톱에서 가로 ListView를 마우스로 끌어 스크롤하려면 필요)
+class _AppScrollBehavior extends MaterialScrollBehavior {
+  @override
+  Set<PointerDeviceKind> get dragDevices => {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.stylus,
+      };
+}
+
 class WeatherStyleApp extends StatelessWidget {
   const WeatherStyleApp({super.key});
 
@@ -365,6 +378,7 @@ class WeatherStyleApp extends StatelessWidget {
     return MaterialApp(
       title: 'Weather Style',
       debugShowCheckedModeBanner: false,
+      scrollBehavior: _AppScrollBehavior(),
       theme: ThemeData(
         scaffoldBackgroundColor: Colors.white,
         primaryColor: Colors.black,
