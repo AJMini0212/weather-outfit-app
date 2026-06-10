@@ -1,40 +1,43 @@
 import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, declarative_base
+from cloud_sql_python_connector import Connector
 
 # 환경변수에서 DB 설정 읽기 (Cloud Run 배포용)
 DB_USER = os.getenv("DB_USER", "root")
 DB_PASSWORD = os.getenv("DB_PASSWORD", "")
 DB_NAME = os.getenv("DB_NAME", "weatherstyle")
-CLOUD_SQL_CONNECTION_NAME = os.getenv("CLOUD_SQL_CONNECTION_NAME", "")
+CLOUD_SQL_INSTANCE = os.getenv("CLOUD_SQL_INSTANCE", "")
 
-# Cloud Run에서는 CLOUD_SQL_CONNECTION_NAME이 설정되고, 로컬에서는 localhost 사용
-if CLOUD_SQL_CONNECTION_NAME:
-    # Cloud SQL Unix 소켓 연결 (Cloud Run)
-    if DB_PASSWORD:
-        user_pass = f"{DB_USER}:{DB_PASSWORD}"
-    else:
-        user_pass = DB_USER
-
-    # Unix 소켓 연결
-    DATABASE_URL = f"mysql+pymysql://{user_pass}@localhost/{DB_NAME}"
-
-    print(f"[DB] Cloud SQL Unix 소켓 연결 시도")
+# Cloud Run에서는 CLOUD_SQL_INSTANCE이 설정되고, 로컬에서는 localhost 사용
+if CLOUD_SQL_INSTANCE:
+    # Cloud SQL Connector를 사용한 연결 (Cloud Run)
+    print(f"[DB] Cloud SQL Connector 연결 시도")
+    print(f"[DB] Instance: {CLOUD_SQL_INSTANCE}")
     print(f"[DB] User: {DB_USER}, DB: {DB_NAME}")
-    print(f"[DB] Socket: /cloudsql/{CLOUD_SQL_CONNECTION_NAME}")
+
+    connector = Connector()
+
+    def getconn():
+        return connector.connect(
+            CLOUD_SQL_INSTANCE,
+            "pymysql",
+            user=DB_USER,
+            password=DB_PASSWORD,
+            db=DB_NAME,
+            enable_iam_auth=False,
+        )
 
     engine = create_engine(
-        DATABASE_URL,
+        "mysql+pymysql://",
+        creator=getconn,
         pool_pre_ping=True,
         pool_recycle=3600,
-        connect_args={
-            "charset": "utf8mb4",
-            "unix_socket": f"/cloudsql/{CLOUD_SQL_CONNECTION_NAME}"
-        }
     )
-    print(f"[DB] Cloud SQL Unix 소켓 연결 성공")
+    print(f"[DB] Cloud SQL Connector 연결 설정 완료")
 else:
     # 로컬 개발용 TCP 연결
+    print(f"[DB] 로컬 개발 모드 - localhost 사용")
     DB_HOST = os.getenv("DB_HOST", "localhost")
     DB_PORT = os.getenv("DB_PORT", "3306")
     if DB_PASSWORD:
