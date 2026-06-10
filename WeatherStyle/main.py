@@ -1356,19 +1356,20 @@ async def recommend_outfit_products(
 
         # 각 카테고리별로 상품 검색
         for category_query in categories:
+            # 무작위 시작 위치로 다양한 상품을 가져옴 ("다른 코디" 버튼 시 매번 다른 결과)
             params = {
                 "query": category_query,
-                "display": 5,
-                "start": 1,
+                "display": 20,
+                "start": random.randint(1, 41),  # 1~60위 범위에서 무작위 페이지
                 "sort": "sim",
             }
 
             response = requests.get(NAVER_SHOPPING_URL, headers=headers, params=params, timeout=10)
             data = response.json()
 
-            # 첫 번째 결과만 선택 (상의, 하의, 아우터, 신발 순서)
+            # 가져온 결과 중 무작위로 하나 선택 (매 호출마다 다른 코디)
             if data.get("items"):
-                item = data["items"][0]
+                item = random.choice(data["items"])
                 name = item.get("title", "").replace("<b>", "").replace("</b>", "")
                 original_image_url = item.get("image", "")
 
