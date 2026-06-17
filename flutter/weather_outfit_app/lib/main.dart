@@ -3816,7 +3816,7 @@ class _ClosetScreenState extends State<ClosetScreen> {
                                           child: Image.network(
                                           item['image_url'].startsWith('http')
                                               ? item['image_url']
-                                              : '$_baseUrl${item['image_url']}',
+                                              : '$_baseUrl${item['image_url']}?token=${widget.token}',
                                           fit: BoxFit.cover,
                                           width: double.infinity,
                                           height: double.infinity,
@@ -3951,7 +3951,7 @@ class ClothDetailScreen extends StatelessWidget {
               child: Image.network(
                 item['image_url'].startsWith('http')
                     ? item['image_url']
-                    : '$_baseUrl${item['image_url']}',
+                    : '$_baseUrl${item['image_url']}?token=$token',
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) =>
                     const Icon(Icons.image, size: 100, color: Colors.grey),

@@ -747,15 +747,30 @@ def get_closet(
 @app.get("/image/{item_id}")
 async def get_closet_image(
     item_id: int,
-    current_user: User = Depends(get_current_user),
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(None),
     db: Session = Depends(get_db),
 ):
-    """옷장 아이템 이미지 조회 (GCS 또는 로컬 저장소)"""
+    """옷장 아이템 이미지 조회 (GCS 또는 로컬 저장소).
+    <img> 태그로 로드되므로 Authorization 헤더 대신 ?token= 쿼리도 허용한다."""
     from fastapi.responses import StreamingResponse, FileResponse
+
+    # 토큰: Authorization 헤더 우선, 없으면 쿼리 파라미터(token)에서 읽음
+    raw_token = None
+    if authorization and authorization.startswith("Bearer "):
+        raw_token = authorization.split(" ")[1]
+    elif token:
+        raw_token = token
+    if not raw_token:
+        raise HTTPException(status_code=401, detail="인증 토큰이 없습니다.")
+    payload = decode_token(raw_token)
+    if not payload:
+        raise HTTPException(status_code=401, detail="유효하지 않은 토큰입니다.")
+    user_id = int(payload["sub"])
 
     item = db.query(ClosetItem).filter(
         ClosetItem.id == item_id,
-        ClosetItem.user_id == current_user.id
+        ClosetItem.user_id == user_id
     ).first()
 
     if not item:
@@ -941,7 +956,7 @@ def delete_prompt(prompt_id: int, db: Session = Depends(get_db)):
 
 # ── 날씨 + AI 추천 엔드포인트 ────────────────────────────────────────────────
 
-@app.get("/")
+@app.get("/healthz")
 def read_root():
     return {"message": "Weather Style 서버가 작동 중입니다."}
 
@@ -1582,3 +1597,13 @@ def init_database(db: Session = Depends(get_db)):
     except Exception as e:
         print(f"[DB 초기화 에러] {e}")
         return {"status": "error", "message": f"초기화 실패: {str(e)}"}
+
+
+# ── Flutter 웹 정적 서빙 ─────────────────────────────────────────────
+# 위의 모든 API 라우트가 먼저 매칭되고, 그 외 경로는 Flutter 웹 앱(SPA)으로 처리.
+# 반드시 모든 @app 라우트 정의 이후(파일 맨 끝)에 mount 해야 라우트가 가려지지 않음.
+from fastapi.staticfiles import StaticFiles
+
+_WEB_DIR = os.path.join(os.path.dirname(__file__), "web_build")
+if os.path.isdir(_WEB_DIR):
+    app.mount("/", StaticFiles(directory=_WEB_DIR, html=True), name="web")
