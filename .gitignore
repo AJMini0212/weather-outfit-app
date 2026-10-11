@@ -48,3 +48,7 @@ WeatherStyle/web_build/
 
 # Logs
 *.log
+
+# 발표 자료·아카이브 (용량이 커 git 으로 관리하지 않음)
+*.pptx
+*.zip
