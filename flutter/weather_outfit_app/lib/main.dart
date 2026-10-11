@@ -37,6 +37,14 @@ class Product {
   final String category;
   final List<String> sizes;
 
+  /// 원본(고화질) 이미지 URL. 이미지 검색 공급원일 때만 채워진다.
+  final String fullImageUrl;
+
+  /// 구매 가능 여부. 네이버 쇼핑 검색 API 종료 후 상품 이미지는
+  /// 이미지 검색으로 가져오는데 가격·구매 링크가 없으므로 false 가 된다.
+  /// false 면 가격과 장바구니 담기를 숨긴다.
+  final bool purchasable;
+
   const Product({
     required this.id,
     required this.name,
@@ -45,7 +53,55 @@ class Product {
     required this.imageUrl,
     required this.category,
     required this.sizes,
+    this.fullImageUrl = '',
+    this.purchasable = true,
   });
+
+  factory Product.fromJson(Map<String, dynamic> json, {String? fallbackCategory}) {
+    final price = (json['price'] as num?)?.toInt() ?? 0;
+    return Product(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      brand: json['brand']?.toString() ?? '',
+      price: price,
+      imageUrl: json['imageUrl']?.toString() ?? '',
+      category: json['category']?.toString() ?? fallbackCategory ?? '전체',
+      sizes: List<String>.from(json['sizes'] as List? ?? const ['F']),
+      fullImageUrl: json['fullImageUrl']?.toString() ?? '',
+      // 서버가 purchasable 을 안 내려주는 구버전이면 가격 유무로 판단
+      purchasable: json['purchasable'] as bool? ?? price > 0,
+    );
+  }
+}
+
+/// 근처 의류 매장. 백엔드 `GET /stores/nearby` (네이버 지역 검색) 응답.
+class Store {
+  final String name;
+  final String category;
+  final String address;
+  final String telephone;
+  final String link;
+
+  /// 현재 위치로부터의 거리(km). 좌표를 모르면 null.
+  final double? distanceKm;
+
+  const Store({
+    required this.name,
+    required this.category,
+    required this.address,
+    required this.telephone,
+    required this.link,
+    this.distanceKm,
+  });
+
+  factory Store.fromJson(Map<String, dynamic> json) => Store(
+        name: json['name']?.toString() ?? '',
+        category: json['category']?.toString() ?? '',
+        address: json['address']?.toString() ?? '',
+        telephone: json['telephone']?.toString() ?? '',
+        link: json['link']?.toString() ?? '',
+        distanceKm: (json['distanceKm'] as num?)?.toDouble(),
+      );
 }
 
 class CartItem {
@@ -492,6 +548,13 @@ class _MainScreenState extends State<MainScreen> {
   String _lastQuery = '';
   bool _isSearching = false;
 
+  /// 서버가 오타를 교정했을 때의 원래 검색어 ("셧츠"). 교정이 없으면 빈 문자열.
+  String _correctedFrom = '';
+
+  // 근처 의류 매장 (네이버 지역 검색)
+  List<Store> _nearbyStores = [];
+  bool _isLoadingStores = false;
+
   @override
   void dispose() {
     _searchController.dispose();
@@ -671,16 +734,9 @@ class _MainScreenState extends State<MainScreen> {
         setState(() {
           _recommendedOutfit = [];
           for (var item in data['items'] ?? []) {
-            final product = Product(
-              id: item['id'] as String,
-              name: item['name'] as String,
-              brand: item['brand'] as String,
-              price: item['price'] as int,
-              imageUrl: item['imageUrl'] as String,
-              category: item['category'] as String,
-              sizes: List<String>.from(item['sizes'] as List? ?? ['F']),
+            _recommendedOutfit.add(
+              Product.fromJson(item as Map<String, dynamic>),
             );
-            _recommendedOutfit.add(product);
           }
           _outfitTheme = data['theme'] ?? _outfitTheme;
           print('[API] _recommendedOutfit 업데이트 완료 (${_recommendedOutfit.length}개)');
@@ -783,19 +839,17 @@ class _MainScreenState extends State<MainScreen> {
           }
 
           for (var item in data['items']) {
-            _searchResults.add(Product(
-              id: item['id'] as String,
-              name: item['name'] as String,
-              brand: item['brand'] as String,
-              price: item['price'] as int,
-              imageUrl: item['imageUrl'] as String,
-              category: item['category'] as String,
-              sizes: List<String>.from(item['sizes'] as List),
-            ));
+            _searchResults.add(
+              Product.fromJson(item as Map<String, dynamic>),
+            );
           }
 
-          _totalCount = data['totalCount'] as int;
-          _lastQuery = query;
+          _totalCount = data['totalCount'] as int? ?? 0;
+          // 서버가 오타를 교정했으면 원래 검색어가 담겨 온다 ("셧츠" → "셔츠")
+          _correctedFrom = data['correctedFrom']?.toString() ?? '';
+          _lastQuery = (data['query']?.toString().isNotEmpty ?? false)
+              ? data['query'].toString()
+              : query;
           _currentPage = page;
         });
       }
@@ -803,6 +857,41 @@ class _MainScreenState extends State<MainScreen> {
       setState(() => _errorMessage = '검색 실패: $e');
     } finally {
       setState(() => _isSearching = false);
+    }
+  }
+
+  // ==========================================
+  // 🏬 근처 의류 매장 조회 (네이버 지역 검색)
+  // ==========================================
+  Future<void> _fetchNearbyStores() async {
+    if (_isLoadingStores) return;
+    // 날씨 응답으로 지역명이 정해지기 전(초기값)에는 조회해도 결과가 없다.
+    if (_city.isEmpty || _city == '내 위치') return;
+    setState(() => _isLoadingStores = true);
+
+    try {
+      final params = <String, String>{'city': _city};
+      if (_latitude != null && _longitude != null) {
+        params['lat'] = _latitude.toString();
+        params['lon'] = _longitude.toString();
+      }
+      final url = Uri.parse('$_baseUrl/stores/nearby')
+          .replace(queryParameters: params);
+
+      final response = await http.get(url);
+      if (response.statusCode != 200) return;
+
+      final data = jsonDecode(utf8.decode(response.bodyBytes));
+      final list = (data['stores'] as List? ?? const [])
+          .map((s) => Store.fromJson(s as Map<String, dynamic>))
+          .toList();
+
+      if (!mounted) return;
+      setState(() => _nearbyStores = list);
+    } catch (_) {
+      // 매장 목록은 부가 정보이므로 실패해도 화면을 막지 않는다
+    } finally {
+      if (mounted) setState(() => _isLoadingStores = false);
     }
   }
 
@@ -1251,6 +1340,10 @@ class _MainScreenState extends State<MainScreen> {
       return;
     }
     setState(() => _selectedIndex = index);
+    // 검색 탭(2) 진입 시 근처 매장을 한 번 불러온다 (이후는 캐시된 목록 사용)
+    if (index == 2 && _nearbyStores.isEmpty) {
+      _fetchNearbyStores();
+    }
   }
 
   @override
@@ -2145,6 +2238,38 @@ class _MainScreenState extends State<MainScreen> {
                   ),
                 ],
               ),
+              // 서버(네이버 오타변환 API)가 검색어를 교정했을 때 안내
+              if (_correctedFrom.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Icon(Icons.auto_fix_high,
+                        size: 15, color: Colors.grey.shade600),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text.rich(
+                        TextSpan(
+                          style: TextStyle(
+                              fontSize: 13, color: Colors.grey.shade700),
+                          children: [
+                            TextSpan(
+                              text: "'$_lastQuery'",
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                            const TextSpan(text: ' (으)로 검색했습니다. '),
+                            TextSpan(
+                              text: "'$_correctedFrom'",
+                              style: const TextStyle(
+                                  decoration: TextDecoration.lineThrough),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -2251,14 +2376,23 @@ class _MainScreenState extends State<MainScreen> {
             ),
           )
         else if (displayProducts.isEmpty)
+          // 결과가 없어도 근처 매장은 보여줘야 하므로 스크롤 가능한 영역으로 둔다
           Expanded(
-            child: Center(
-              child: Text(
-                _searchResults.isEmpty
-                    ? '검색 결과를 나타낼 상품이 없습니다'
-                    : '선택한 카테고리에 상품이 없습니다',
-                style: const TextStyle(color: Colors.grey),
-              ),
+            child: ListView(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 36),
+                  child: Center(
+                    child: Text(
+                      _searchResults.isEmpty
+                          ? '검색 결과를 나타낼 상품이 없습니다'
+                          : '선택한 카테고리에 상품이 없습니다',
+                      style: const TextStyle(color: Colors.grey),
+                    ),
+                  ),
+                ),
+                _buildNearbyStoresSection(),
+              ],
             ),
           )
         else
@@ -2294,6 +2428,7 @@ class _MainScreenState extends State<MainScreen> {
                     ),
                   ),
                 ],
+                _buildNearbyStoresSection(),
               ],
             ),
           ),
@@ -2376,9 +2511,141 @@ class _MainScreenState extends State<MainScreen> {
           overflow: TextOverflow.ellipsis,
         ),
         const SizedBox(height: 2),
-        Text(
-          '${formatter.format(product.price)}원',
-          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+        // 이미지 검색으로 가져온 코디는 가격이 없으므로 가격 대신 안내를 보여준다
+        if (product.purchasable)
+          Text(
+            '${formatter.format(product.price)}원',
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+          )
+        else
+          Row(
+            children: [
+              Icon(Icons.collections_outlined,
+                  size: 13, color: Colors.grey.shade500),
+              const SizedBox(width: 4),
+              Text(
+                '코디 참고',
+                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+              ),
+            ],
+          ),
+      ],
+    );
+  }
+
+  /// 근처 의류 매장 섹션. 네이버 쇼핑 검색 API 종료로 온라인 구매를 지원할 수
+  /// 없게 되어, 대신 오프라인 매장을 안내한다.
+  Widget _buildNearbyStoresSection() {
+    if (_isLoadingStores) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 24),
+        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+      );
+    }
+    if (_nearbyStores.isEmpty) return const SizedBox.shrink();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+          child: Row(
+            children: [
+              const Icon(Icons.storefront_outlined, size: 18),
+              const SizedBox(width: 8),
+              Text(
+                '$_city 근처 의류 매장',
+                style: const TextStyle(
+                    fontSize: 16, fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 4),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+          child: Text(
+            '가까운 순으로 보여드려요',
+            style: TextStyle(fontSize: 12.5, color: Colors.grey.shade600),
+          ),
+        ),
+        ListView.separated(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          itemCount: _nearbyStores.length,
+          separatorBuilder: (_, _) => const SizedBox(height: 8),
+          itemBuilder: (_, i) {
+            final store = _nearbyStores[i];
+            return Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.grey.shade50,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.grey.shade200),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          store.name,
+                          style: const TextStyle(
+                              fontSize: 14.5, fontWeight: FontWeight.w600),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          store.category,
+                          style: TextStyle(
+                              fontSize: 12, color: Colors.grey.shade600),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          store.address,
+                          style: TextStyle(
+                              fontSize: 12.5, color: Colors.grey.shade800),
+                          maxLines: 2,
+                        ),
+                        if (store.telephone.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            store.telephone,
+                            style: TextStyle(
+                                fontSize: 12, color: Colors.grey.shade600),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (store.distanceKm != null) ...[
+                    const SizedBox(width: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 9, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: Colors.black,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        '${store.distanceKm!.toStringAsFixed(1)}km',
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          },
         ),
       ],
     );
@@ -2453,21 +2720,49 @@ class _MainScreenState extends State<MainScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    Text(
-                      '${formatter.format(product.price)}원',
-                      style: const TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold,
+                    if (product.purchasable)
+                      Text(
+                        '${formatter.format(product.price)}원',
+                        style: const TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      )
+                    else
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: Colors.grey.shade100,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.info_outline,
+                                size: 16, color: Colors.grey.shade600),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '코디 참고용 이미지입니다. 가격·구매는 지원되지 않습니다.',
+                                style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: Colors.grey.shade700),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
                     const SizedBox(height: 24),
-                    const Text(
-                      '사이즈',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.bold,
+                    if (product.purchasable)
+                      const Text(
+                        '사이즈',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
-                    ),
+                    // 가격이 없는 코디 참고 이미지는 사이즈 선택·담기를 제공하지 않는다
+                    if (product.purchasable) ...[
                     const SizedBox(height: 12),
                     Wrap(
                       spacing: 8,
@@ -2558,6 +2853,7 @@ class _MainScreenState extends State<MainScreen> {
                         ),
                       ),
                     ),
+                    ],
                   ],
                 ),
               ),
