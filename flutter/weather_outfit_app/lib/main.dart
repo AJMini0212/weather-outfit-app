@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:http/http.dart' as http;
@@ -8,8 +9,20 @@ import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:image_picker/image_picker.dart';
 
-const String _baseUrl =
-    'https://weatherstyle-backend-773203738037.asia-northeast3.run.app';
+/// 백엔드 주소. 로컬에서 `uvicorn main:app --reload` 로 띄운 서버를 가리킨다.
+///
+/// 다른 주소를 쓰려면 빌드 시 넘긴다(코드 수정 불필요):
+///   flutter run --dart-define=API_BASE_URL=http://192.168.0.5:8000
+///
+/// 기본값은 플랫폼별로 갈린다 — 안드로이드 에뮬레이터는 자신의 localhost 가
+/// 에뮬레이터 내부를 가리키므로, 호스트 PC 를 뜻하는 10.0.2.2 를 써야 한다.
+const String _apiBaseUrlOverride = String.fromEnvironment('API_BASE_URL');
+
+final String _baseUrl = _apiBaseUrlOverride.isNotEmpty
+    ? _apiBaseUrlOverride
+    : (!kIsWeb && defaultTargetPlatform == TargetPlatform.android
+        ? 'http://10.0.2.2:8000'
+        : 'http://127.0.0.1:8000');
 
 // ============================================================
 // 🛍️ 상품 & 장바구니 모델

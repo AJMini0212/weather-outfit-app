@@ -38,6 +38,10 @@ Thumbs.db
 
 # Backend
 WeatherStyle/uploads/
+# 로컬 SQLite DB (백엔드 기동 시 자동 생성)
+WeatherStyle/weatherstyle.db
+WeatherStyle/weatherstyle.db.bak
+WeatherStyle/*.db-journal
 WeatherStyle/instance/
 # Flutter 웹 빌드 산출물 (flutter build web 로 생성, Docker 이미지에 포함됨)
 WeatherStyle/web_build/

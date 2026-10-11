@@ -62,8 +62,6 @@
       "PowerShell(cd \"C:\\\\2\\\\Weather\\\\flutter\\\\weather_outfit_app\\\\lib\"; \\(Get-Content main.dart -Raw\\) | Select-String -Pattern '_buildSearchScreen' -Context 2)",
       "Bash(Get-ChildItem -Path \"C:\\\\2\\\\Weather\" -Directory)",
       "Bash(Select-Object -ExpandProperty Name)",
-      "Bash(export NAVER_CLIENT_ID=\"REMOVED_NAVER_CLIENT_ID\")",
-      "Bash(export NAVER_CLIENT_SECRET=\"REMOVED_NAVER_CLIENT_SECRET\")",
       "Bash(timeout 60 uvicorn main:app --reload --host 127.0.0.1 --port 8000)",
       "Bash(echo \"   cd C:\\\\\\\\2\\\\\\\\Weather\\\\\\\\flutter\\\\\\\\weather_outfit_app\")",
       "PowerShell(\\(Get-Content C:\\\\2\\\\Weather\\\\flutter\\\\weather_outfit_app\\\\lib\\\\main.dart | Measure-Object -Line\\).Lines)",
@@ -82,7 +80,28 @@
       "Bash(netstat -ano)",
       "Bash(pkill *)",
       "PowerShell(Stop-Process *)",
-      "Read(//tmp/**)"
+      "Read(//tmp/**)",
+      "PowerShell(gcloud sql instances list *)",
+      "PowerShell(gcloud sql instances describe *)",
+      "PowerShell(gcloud sql databases list *)",
+      "PowerShell(gcloud sql users list *)",
+      "PowerShell(gcloud config get-value project *)",
+      "PowerShell(gcloud builds log 7bfaac31-4052-4c2e-95bf-9992cf7fe895 *)",
+      "PowerShell(docker --version)",
+      "PowerShell(gcloud auth configure-docker *)",
+      "PowerShell(grep weatherstyle-backend *)",
+      "PowerShell(gcloud run revisions list *)",
+      "PowerShell(gcloud run logs read *)",
+      "PowerShell(gcloud run services logs *)",
+      "PowerShell(curl.exe -X POST $url -H \"Content-Type: application/json\" -d $body 2>&1)",
+      "PowerShell($url = \"https://weatherstyle-backend-773203738037.asia-northeast3.run.app/auth/login\")",
+      "PowerShell($body = '{\"email\":\"test@example.com\",\"password\":\"password123\"}')",
+      "PowerShell(gcloud sql users set-password *)",
+      "Bash(cat .dockerignore)",
+      "Bash(cat ../.gcloudignore)",
+      "Bash(ls -la .env)",
+      "PowerShell(gcloud run services update *)",
+      "PowerShell(gcloud run deploy weatherstyle-backend *)"
     ]
   }
 }

@@ -6,13 +6,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.requests import Request
 from typing import Optional
 from pydantic import BaseModel
-import requests, os, uuid, json, io, random, time
+import requests, os, uuid, json, io, random, time, re, hashlib, math, html
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 from PIL import Image
 from google import genai
 from google.genai import types
-from google.cloud import storage as gcs
 from sqlalchemy.orm import Session
 from dotenv import load_dotenv
 
@@ -50,25 +49,27 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# API 키를 환경변수에서 읽기 (Cloud Run 배포용)
-OWM_API_KEY = os.getenv("OWM_API_KEY", "REMOVED_OWM_API_KEY")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "REMOVED_GEMINI_API_KEY")
-NAVER_CLIENT_ID = os.getenv("NAVER_CLIENT_ID", "")
-NAVER_CLIENT_SECRET = os.getenv("NAVER_CLIENT_SECRET", "")
-NAVER_SHOPPING_URL = "https://openapi.naver.com/v1/search/shop.json"
+# API 키는 환경변수에서만 읽기 (.env)
+# 소스에 키를 하드코딩하지 말 것 - 커밋되면 git 히스토리에 영구히 남습니다.
+OWM_API_KEY = os.getenv("OWM_API_KEY", "")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+
+# 필수 키 누락 시 기동 단계에서 바로 알 수 있도록 경고
+# (상품 공급원 키는 아래 Provider 어댑터 섹션에서 별도로 다룬다)
+for _name, _value in [
+    ("OWM_API_KEY", OWM_API_KEY),
+    ("GEMINI_API_KEY", GEMINI_API_KEY),
+]:
+    if not _value:
+        print(f"[ENV] 경고: {_name} 가 설정되지 않았습니다. .env 를 확인하세요.")
+
 client = genai.Client(api_key=GEMINI_API_KEY)
 
-# Google Cloud Storage 설정
-GCS_BUCKET_NAME = os.getenv("GCS_BUCKET", "weatherstyle-closet")
-try:
-    gcs_client = gcs.Client()
-    gcs_bucket = gcs_client.bucket(GCS_BUCKET_NAME)
-    print(f"[GCS] 버킷 연결 성공: {GCS_BUCKET_NAME}")
-except Exception as e:
-    print(f"[GCS] 경고: Cloud Storage 연결 실패 ({e}). 로컬 저장소로 폴백합니다.")
-    gcs_bucket = None
-    # 로컬 폴백용
-    os.makedirs("uploads/closet", exist_ok=True)
+# 옷장 이미지 저장소 (로컬 파일시스템)
+# main.py 위치 기준 절대 경로로 잡아 작업 디렉터리에 영향받지 않게 한다.
+UPLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads", "closet")
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+print(f"[저장소] 옷장 이미지 경로: {UPLOAD_DIR}")
 
 
 # ── 요청 스키마 ──────────────────────────────────────────────────────────────
@@ -154,6 +155,55 @@ DEFAULT_PROMPT_TEMPLATE = """오늘 {city}의 날씨는 {weather_description}이
 이 사용자가 오늘 같은 날씨에 학교 수업을 듣고 알바를 갈 때 입기 좋은, 실용적이면서도 센스 있는 데일리룩 코디를 추천해줘.
 주어진 '{style}' 스타일에 딱 맞는 옷 조합을 제안하고, 왜 이 옷을 추천하는지 날씨와 연관 지어서 설명해줘.
 답변은 친절하고 센스 있게 존댓말로 짧게 1문장 정도로 정리해줘."""
+
+
+# ── 규칙 기반 추천 (Gemini 호출 실패 시 폴백) ──────────────────────────────────
+# 기온 구간별 권장 복장. 기상청 체감온도 가이드와 일반적인 옷차림 기준을 따름.
+_TEMP_OUTFIT_RULES = [
+    (28, "민소매나 반팔에 얇은 린넨 소재를 더해 통기성을 확보하세요"),
+    (23, "반팔 티셔츠에 얇은 면바지나 반바지가 적당합니다"),
+    (20, "얇은 셔츠나 긴팔 티셔츠에 가벼운 면바지를 입으세요"),
+    (17, "얇은 니트나 가디건을 겉옷으로 하나 챙기세요"),
+    (12, "자켓이나 트렌치코트에 긴팔을 받쳐 입으세요"),
+    (9, "두꺼운 자켓이나 야상에 니트를 겹쳐 입으세요"),
+    (5, "코트에 니트와 기모 바지로 보온에 신경 쓰세요"),
+    (-100, "패딩이나 두꺼운 코트에 목도리와 장갑까지 준비하세요"),
+]
+
+
+def _rule_based_recommendation(
+    city: str,
+    current_temp: float,
+    weather_description: str,
+    wind_speed: float,
+    humidity: int,
+    style: str,
+) -> str:
+    """Gemini 를 쓸 수 없을 때 기온·날씨·풍속·습도로 만드는 대체 추천 문구."""
+    outfit = next(
+        advice for threshold, advice in _TEMP_OUTFIT_RULES if current_temp >= threshold
+    )
+
+    extras = []
+    desc = weather_description or ""
+    if any(k in desc for k in ("비", "소나기", "뇌우")):
+        extras.append("비 예보가 있어 우산과 방수되는 신발을 챙기면 좋습니다")
+    elif "눈" in desc:
+        extras.append("눈이 예상되니 미끄럽지 않은 신발을 신으세요")
+    if wind_speed >= 7:
+        extras.append(f"풍속이 초속 {wind_speed}m로 강해 바람막이가 도움이 됩니다")
+    if humidity >= 80 and current_temp >= 23:
+        extras.append("습도가 높아 땀 흡수가 잘 되는 소재를 추천합니다")
+    elif humidity <= 30:
+        extras.append("공기가 건조하니 정전기가 적은 소재가 좋습니다")
+
+    parts = [
+        f"{city}은(는) 현재 {weather_description}, 기온 {current_temp}°C입니다.",
+        f"{style} 스타일이라면 {outfit}.",
+    ]
+    parts.extend(f"{e}." for e in extras)
+    parts.append("※ AI 추천을 사용할 수 없어 날씨 기준으로 안내했습니다.")
+    return " ".join(parts)
 
 
 # ── 템플릿 선택 헬퍼 ────────────────────────────────────────────────────────────
@@ -535,63 +585,43 @@ def _analyze_clothing_image(image_bytes: bytes, mime_type: str) -> dict:
     }
 
 
+def _resolve_image_path(stored_path: str) -> Optional[str]:
+    """
+    DB에 저장된 image_path 를 실제 파일 경로로 변환.
+    저장 형식은 'uploads/closet/<파일명>' 이며, 디렉터리 탈출을 막기 위해
+    파일명만 취해 UPLOAD_DIR 아래로 결합한다. 해석 불가 시 None.
+    """
+    if not stored_path:
+        return None
+    filename = os.path.basename(stored_path.replace("\\", "/"))
+    if not filename:
+        return None
+    return os.path.join(UPLOAD_DIR, filename)
+
+
 def _save_image(image_bytes: bytes, filename: str, content_type: str) -> str:
     """
-    이미지를 GCS에 저장 (또는 로컬 폴백)
-    반환: GCS 서명된 URL 또는 공개 URL
+    옷장 이미지를 로컬 파일시스템에 저장.
+    반환: DB에 기록할 상대 경로 ('uploads/closet/<파일명>')
     """
-    if gcs_bucket is not None:
-        try:
-            blob = gcs_bucket.blob(f"closet/{filename}")
-            blob.upload_from_string(image_bytes, content_type=content_type)
-            # Cloud Run 이미지 서빙 엔드포인트로 리다이렉트하기 위해 GCS URL 반환
-            gcs_url = f"https://storage.googleapis.com/{GCS_BUCKET_NAME}/closet/{filename}"
-            print(f"[GCS] 업로드 성공: {gcs_url}")
-            return gcs_url
-        except Exception as e:
-            print(f"[GCS] 업로드 실패 ({e}) — 로컬 저장으로 폴백합니다.")
-            import traceback
-            traceback.print_exc()
-
-    # GCS 실패 시 로컬 저장 (개발/테스트용)
-    local_path = f"uploads/closet/{filename}"
-    os.makedirs(os.path.dirname(local_path), exist_ok=True)
-    with open(local_path, "wb") as f:
+    abs_path = os.path.join(UPLOAD_DIR, filename)
+    with open(abs_path, "wb") as f:
         f.write(image_bytes)
-    print(f"[로컬] 업로드 성공: {local_path}")
-    return f"http://127.0.0.1:8000/{local_path}"
+    print(f"[저장소] 업로드 성공: {abs_path}")
+    return f"uploads/closet/{filename}"
 
 
 def _delete_image(image_path: str) -> None:
-    """
-    이미지 삭제 (GCS URL 또는 로컬 경로 모두 지원)
-    """
-    # GCS URL 패턴: https://storage.googleapis.com/{bucket}/closet/{filename}
-    if image_path.startswith("https://storage.googleapis.com/"):
-        try:
-            # URL에서 filename 추출
-            parts = image_path.split("/")
-            filename = parts[-1]
-            blob = gcs_bucket.blob(f"closet/{filename}")
-            blob.delete()
-            print(f"[GCS] 삭제 성공: {filename}")
-        except Exception as e:
-            print(f"[GCS] 삭제 실패 ({e})")
-
-    # 로컬 경로 패턴: uploads/closet/...
-    elif image_path.startswith("uploads/") or image_path.startswith("http://127.0.0.1"):
-        try:
-            # URL에서 경로 추출
-            if image_path.startswith("http://"):
-                local_path = image_path.split("8000/")[-1]
-            else:
-                local_path = image_path
-
-            if os.path.exists(local_path):
-                os.remove(local_path)
-                print(f"[로컬] 삭제 성공: {local_path}")
-        except Exception as e:
-            print(f"[로컬] 삭제 실패 ({e})")
+    """옷장 이미지 파일 삭제. 이미 없거나 경로가 깨져 있으면 조용히 넘어간다."""
+    local_path = _resolve_image_path(image_path)
+    if not local_path:
+        return
+    try:
+        if os.path.exists(local_path):
+            os.remove(local_path)
+            print(f"[저장소] 삭제 성공: {local_path}")
+    except Exception as e:
+        print(f"[저장소] 삭제 실패 ({e})")
 
 
 # ── 옷장 엔드포인트 ───────────────────────────────────────────────────────────
@@ -632,7 +662,7 @@ async def upload_closet_item(
 
             analysis = _analyze_clothing_image(hq_bytes, "image/jpeg")
 
-            # 파일 저장 (GCS 또는 로컬 폴백)
+            # 파일 저장 (로컬 저장소)
             filename = f"{uuid.uuid4()}.jpg"
             image_url = _save_image(hq_bytes, filename, "image/jpeg")
 
@@ -751,9 +781,9 @@ async def get_closet_image(
     authorization: Optional[str] = Header(None),
     db: Session = Depends(get_db),
 ):
-    """옷장 아이템 이미지 조회 (GCS 또는 로컬 저장소).
+    """옷장 아이템 이미지 조회 (로컬 저장소).
     <img> 태그로 로드되므로 Authorization 헤더 대신 ?token= 쿼리도 허용한다."""
-    from fastapi.responses import StreamingResponse, FileResponse
+    from fastapi.responses import FileResponse
 
     # 토큰: Authorization 헤더 우선, 없으면 쿼리 파라미터(token)에서 읽음
     raw_token = None
@@ -776,32 +806,13 @@ async def get_closet_image(
     if not item:
         raise HTTPException(status_code=404, detail="아이템을 찾을 수 없습니다.")
 
-    image_path = item.image_path
+    local_path = _resolve_image_path(item.image_path)
+    if not local_path or not os.path.exists(local_path):
+        # 과거 Cloud Storage 에 올렸던 항목은 로컬에 파일이 없다.
+        print(f"[이미지 서빙] 파일 없음: {item.image_path}")
+        raise HTTPException(status_code=404, detail="이미지 파일을 찾을 수 없습니다.")
 
-    # GCS URL인 경우
-    if image_path.startswith("https://storage.googleapis.com/"):
-        try:
-            # URL에서 filename 추출
-            parts = image_path.split("/")
-            filename = parts[-1]
-            blob = gcs_bucket.blob(f"closet/{filename}")
-            image_bytes = blob.download_as_bytes()
-            return StreamingResponse(
-                iter([image_bytes]),
-                media_type="image/jpeg"
-            )
-        except Exception as e:
-            print(f"[이미지 서빙] GCS 읽기 실패: {e}")
-            raise HTTPException(status_code=500, detail="이미지를 읽을 수 없습니다.")
-
-    # 로컬 경로인 경우
-    elif image_path.startswith("uploads/"):
-        if os.path.exists(image_path):
-            return FileResponse(image_path)
-        else:
-            raise HTTPException(status_code=404, detail="이미지 파일을 찾을 수 없습니다.")
-
-    raise HTTPException(status_code=400, detail="지원하지 않는 이미지 형식입니다.")
+    return FileResponse(local_path)
 
 @app.put("/closet/{item_id}")
 def update_closet_item(
@@ -864,7 +875,7 @@ def delete_closet_item(
     if not item:
         raise HTTPException(status_code=404, detail="해당 아이템을 찾을 수 없습니다.")
 
-    # GCS 또는 로컬 파일 삭제
+    # 로컬 이미지 파일 삭제
     _delete_image(item.image_path)
 
     db.delete(item)
@@ -1072,9 +1083,17 @@ def get_smart_weather_outfit(
             else:
                 break
 
-    # 3회 모두 실패 시 사용자 친화적 메시지
+    # 3회 모두 실패(키 없음·할당량·네트워크) 시 규칙 기반 추천으로 폴백
     if not ai_recommendation:
-        ai_recommendation = "AI 추천을 불러오는 중입니다. 잠시 후 새로고침해주세요."
+        print("[AI 추천] Gemini 사용 불가 — 규칙 기반 추천으로 폴백")
+        ai_recommendation = _rule_based_recommendation(
+            city=city,
+            current_temp=current_temp,
+            weather_description=weather_description,
+            wind_speed=wind_speed,
+            humidity=humidity,
+            style=style,
+        )
 
     return {
         "city": city,
@@ -1274,11 +1293,19 @@ def recommend_outfit(
                     print(f"[옷 조합 추천] AI 요청 실패: {error_str}")
 
         if not ai_recommendation:
-            if quota_exceeded:
-                # 할당량 초과 시: 각 카테고리에서 무작위로 선택하여 추천
-                ai_recommendation = f"{city}의 {weather_description}(기온 {current_temp}°C) 날씨에 어울리는 옷들입니다.\n\n※ 현재 AI 할당량 사용 중으로 자동 분석된 추천입니다."
-            else:
-                ai_recommendation = "AI 추천을 불러오는 중입니다. 잠시 후 새로고침해주세요."
+            # 할당량 초과·키 없음·네트워크 오류 모두 규칙 기반 추천으로 폴백.
+            # 아래 _extract_recommended_items_from_ai_response 가 이 문구에서
+            # 옷을 추려내므로, 폴백 문구에도 날씨 맥락이 담겨야 한다.
+            reason = "할당량 초과" if quota_exceeded else "Gemini 사용 불가"
+            print(f"[옷 조합 추천] {reason} — 규칙 기반 추천으로 폴백")
+            ai_recommendation = _rule_based_recommendation(
+                city=city,
+                current_temp=current_temp,
+                weather_description=weather_description,
+                wind_speed=wind_speed,
+                humidity=humidity,
+                style=current_user.style or "캐주얼",
+            )
 
         # 5. 추천 옷 추출
         recommended_items = _extract_recommended_items_from_ai_response(
@@ -1323,33 +1350,261 @@ def recommend_outfit(
         }
 
 
-# ── 네이버 쇼핑 카테고리 풀 캐시 ────────────────────────────────────────────────
-# 카테고리별 검색 결과(풀)를 TTL 동안 캐시. "다른 코디"는 풀에서 random.choice로 다양성 유지.
-_naver_pool_cache: dict[str, tuple[float, list]] = {}  # category -> (만료시각, [items])
-_NAVER_CACHE_TTL = 600  # 10분
+# ── 상품 데이터 공급원(Provider) 어댑터 ────────────────────────────────────────
+#
+# 네이버 쇼핑 검색 API(/v1/search/shop.json)는 2026-07-31 자로 완전히 종료되었고
+# NAVER API HUB 이관 대상에서도 제외되어 공식 대체 API가 없다.
+# (같은 키로 블로그·백과 검색은 정상 동작하지만 shop.json 만 404 SE05 를 반환한다.)
+#
+# 그래서 상품 조회를 공급원별 어댑터로 분리했다. 공급원을 바꿀 때는 아래
+# _search_<이름>() 을 하나 추가하고 _PROVIDERS 에 등록하면 되고, 엔드포인트는
+# _provider_search() 가 돌려주는 공통 형식만 의존한다.
+#
+# 공통 형식: {"id", "name", "brand", "price", "image_url"}
+#
+# 선택 방법: PRODUCT_API_PROVIDER 환경변수(11st 등). 미지정이면 발급된 키로 자동 판단.
+
+PRODUCT_API_PROVIDER = os.getenv("PRODUCT_API_PROVIDER", "").strip().lower()
+
+# 11번가 상품검색 API: 쿼리 파라미터로 key 전달, 응답은 XML
+ELEVENST_API_KEY = os.getenv("ELEVENST_API_KEY", "").strip()
+ELEVENST_URL = "http://openapi.11st.co.kr/openapi/OpenApiService.tmall"
+
+# ── 네이버 검색 API (이미지·지역·오타변환) ───────────────────────────────────
+# 쇼핑 검색(shop)만 종료됐고 나머지 검색 API 는 기존 개발자센터 키로 계속 동작한다.
+NAVER_CLIENT_ID = os.getenv("NAVER_CLIENT_ID", "").strip()
+NAVER_CLIENT_SECRET = os.getenv("NAVER_CLIENT_SECRET", "").strip()
+NAVER_SEARCH_BASE = "https://openapi.naver.com/v1/search"
+
+_TAG_RE = re.compile(r"</?b>")
 
 
-def _fetch_naver_pool(category_query: str) -> list:
-    """카테고리별 네이버 쇼핑 결과 풀을 가져온다 (이미지 있는 상품만, TTL 캐시)."""
-    now = time.time()
-    cached = _naver_pool_cache.get(category_query)
-    if cached and cached[0] > now:
-        return cached[1]
+def _clean_text(text: str) -> str:
+    """네이버 검색 결과 텍스트 정리.
 
+    제목에는 <b> 강조 태그와 HTML 엔티티가 함께 들어온다.
+    (예: 'H&amp;M 판교점' → 'H&M 판교점')
+    """
+    return html.unescape(_TAG_RE.sub("", text or "")).strip()
+
+
+def _naver_search(path: str, **params) -> Optional[dict]:
+    """네이버 검색 API 호출. 키가 없거나 실패하면 None."""
+    if not (NAVER_CLIENT_ID and NAVER_CLIENT_SECRET):
+        return None
     headers = {
         "X-Naver-Client-Id": NAVER_CLIENT_ID,
         "X-Naver-Client-Secret": NAVER_CLIENT_SECRET,
     }
-    params = {"query": category_query, "display": 100, "start": 1, "sort": "sim"}
     try:
-        response = requests.get(NAVER_SHOPPING_URL, headers=headers, params=params, timeout=10)
-        items = [it for it in (response.json().get("items") or []) if it.get("image")]
+        response = requests.get(
+            f"{NAVER_SEARCH_BASE}/{path}.json",
+            headers=headers, params=params, timeout=10,
+        )
+        if response.status_code != 200:
+            print(f"[네이버 {path}] HTTP {response.status_code}: {response.text[:120]}")
+            return None
+        return response.json()
     except Exception as e:
-        print(f"[네이버 풀 조회 실패] {category_query}: {e}")
+        print(f"[네이버 {path}] 호출 실패: {e}")
+        return None
+
+
+def _correct_typo(query: str) -> str:
+    """오타 변환 API 로 검색어를 교정. 교정 결과가 없으면 원문 그대로."""
+    data = _naver_search("errata", query=query)
+    if not data:
+        return query
+    fixed = (data.get("errata") or "").strip()
+    return fixed or query
+
+
+def _search_image(query: str, size: int, start: int) -> tuple[list, int]:
+    """네이버 이미지 검색으로 코디 룩북용 이미지를 가져온다.
+
+    가격·구매 링크가 없으므로 price 는 0 이고, source_url 로 출처 페이지를 넘긴다.
+    같은 이미지가 중복으로 오는 경우가 많아 thumbnail 기준으로 중복을 제거한다.
+    """
+    size = max(1, min(size, 100))  # 이미지 검색 display 상한
+    data = _naver_search(
+        "image", query=query, display=size, start=max(start, 1),
+        sort="sim", filter="large",
+    )
+    if not data:
+        return [], 0
+
+    items, seen = [], set()
+    for it in data.get("items") or []:
+        thumb = it.get("thumbnail") or it.get("link") or ""
+        if not thumb or thumb in seen:
+            continue
+        seen.add(thumb)
+        # 이미지 검색의 link 는 '출처 페이지'가 아니라 원본(고화질) 이미지 URL 이다.
+        full_image = it.get("link", "")
+        # 쇼핑 이미지 제목은 "상품명 : 판매자" 형태로 오는 경우가 많아 분리한다.
+        title = _clean_text(it.get("title"))
+        name, _, seller = title.rpartition(" : ")
+        if not name:
+            name, seller = title, ""
+        items.append({
+            # 이미지 검색은 상품 ID가 없어 이미지 URL 해시로 안정적인 id 를 만든다
+            # (장바구니에서 같은 항목이 중복 추가되지 않도록)
+            "id": hashlib.md5(full_image.encode("utf-8")).hexdigest()[:16],
+            "name": name,
+            "brand": seller,
+            "price": 0,
+            "image_url": thumb,
+            "full_image_url": full_image,
+        })
+    return items, int(data.get("total") or len(items))
+
+
+def _search_11st(query: str, size: int, start: int) -> tuple[list, int]:
+    """11번가 상품검색. start 는 1-base 레코드 번호이므로 페이지 번호로 환산한다."""
+    import xml.etree.ElementTree as ET
+
+    size = max(1, min(size, 200))  # 11번가 pageSize 상한
+    page_num = (max(start, 1) - 1) // size + 1
+    params = {
+        "key": ELEVENST_API_KEY,
+        "apiCode": "ProductSearch",
+        "keyword": query,
+        "pageNum": page_num,
+        "pageSize": size,
+    }
+    response = requests.get(ELEVENST_URL, params=params, timeout=10)
+    response.encoding = response.encoding or "utf-8"
+    root = ET.fromstring(response.text)
+
+    def text(node, tag, default=""):
+        found = node.find(tag)
+        return (found.text or default).strip() if found is not None and found.text else default
+
+    items = []
+    for product in root.iter("Product"):
+        image_url = text(product, "ProductImage")
+        if not image_url:
+            continue
+        # SalePrice(할인가) 우선, 없으면 ProductPrice
+        raw_price = text(product, "SalePrice") or text(product, "ProductPrice") or "0"
+        try:
+            price = int(re.sub(r"[^0-9]", "", raw_price) or 0)
+        except ValueError:
+            price = 0
+        items.append({
+            "id": text(product, "ProductCode") or str(uuid.uuid4()),
+            "name": text(product, "ProductName"),
+            "brand": text(product, "Seller", "미지정"),
+            "price": price,
+            "image_url": image_url,
+        })
+
+    total_node = root.find(".//TotalCount")
+    try:
+        total = int(total_node.text) if total_node is not None and total_node.text else len(items)
+    except ValueError:
+        total = len(items)
+    return items, total
+
+
+def _search_naver(query: str, size: int, start: int) -> tuple[list, int]:
+    """(종료됨) 네이버 쇼핑 검색 API. 2026-07-31 이후 404 SE05 를 반환한다."""
+    raise RuntimeError(
+        "네이버 쇼핑 검색 API는 2026-07-31 종료되어 사용할 수 없습니다. "
+        "PRODUCT_API_PROVIDER 와 해당 공급원의 키를 설정하세요."
+    )
+
+
+_PROVIDERS = {
+    # 이미지 검색: 가격이 없는 "코디 룩북" 용. 기존 네이버 검색 키로 동작.
+    "image": (_search_image, lambda: bool(NAVER_CLIENT_ID and NAVER_CLIENT_SECRET)),
+    # 11번가: 가격이 있는 실제 상품. 키 발급 시 PRODUCT_API_PROVIDER=11st 로 전환.
+    "11st": (_search_11st, lambda: bool(ELEVENST_API_KEY)),
+    # 네이버 쇼핑: 2026-07-31 종료
+    "naver": (_search_naver, lambda: False),
+}
+
+
+def _active_provider() -> Optional[str]:
+    """사용할 공급원 이름. 설정된 것이 없으면 None."""
+    if PRODUCT_API_PROVIDER:
+        return PRODUCT_API_PROVIDER if PRODUCT_API_PROVIDER in _PROVIDERS else None
+    for name, (_, is_ready) in _PROVIDERS.items():
+        if is_ready():
+            return name
+    return None
+
+
+def _provider_search(query: str, size: int = 20, start: int = 1) -> tuple[list, int]:
+    """활성 공급원으로 상품을 검색해 공통 형식으로 돌려준다. 실패 시 ([], 0)."""
+    name = _active_provider()
+    if not name:
+        return [], 0
+    search_fn, is_ready = _PROVIDERS[name]
+    if not is_ready():
+        print(f"[상품검색] 공급원 '{name}' 의 API 키가 없습니다.")
+        return [], 0
+    try:
+        return search_fn(query, size, start)
+    except Exception as e:
+        print(f"[상품검색] 공급원 '{name}' 호출 실패: {e}")
+        return [], 0
+
+
+def _to_product(item: dict, category: str) -> dict:
+    """공통 형식 → 앱이 쓰는 Product 형식. 이미지는 프록시 경유로 바꾼다.
+
+    이미지 검색 공급원은 가격이 없어 price=0 이 된다. 이때 purchasable=False 를
+    함께 내려 앱이 '담기/결제' 대신 출처 보기로 처리할 수 있게 한다.
+    """
+    image_url = item.get("image_url", "")
+    price = int(item.get("price") or 0)
+    return {
+        "id": str(item.get("id") or uuid.uuid4()),
+        "name": item.get("name", ""),
+        "brand": item.get("brand") or "미지정",
+        "price": price,
+        "imageUrl": (
+            f"/product-image?url={quote(image_url, safe='')}&w=500" if image_url else ""
+        ),
+        "category": category,
+        "sizes": ["XS", "S", "M", "L", "XL"],
+        # 이미지 검색 공급원일 때의 원본(고화질) 이미지. 상세 보기용.
+        "fullImageUrl": item.get("full_image_url", ""),
+        "purchasable": price > 0,
+    }
+
+
+# ── 카테고리 풀 캐시 ──────────────────────────────────────────────────────────
+# 카테고리별 검색 결과(풀)를 TTL 동안 캐시. "다른 코디"는 풀에서 random.choice로 다양성 유지.
+_product_pool_cache: dict[str, tuple[float, list]] = {}  # category -> (만료시각, [items])
+_PRODUCT_CACHE_TTL = 600  # 10분
+
+
+_startup_provider = _active_provider()
+if _startup_provider:
+    print(f"[상품검색] 공급원: {_startup_provider}")
+else:
+    print(
+        "[상품검색] 경고: 공급원이 없어 상품 검색·추천이 빈 결과를 반환합니다. "
+        "네이버 쇼핑 API는 2026-07-31 종료됐습니다. "
+        "PRODUCT_API_PROVIDER 와 해당 키(예: ELEVENST_API_KEY)를 .env 에 설정하세요."
+    )
+
+
+def _fetch_product_pool(category_query: str) -> list:
+    """카테고리별 상품 풀을 가져온다 (이미지 있는 상품만, TTL 캐시)."""
+    now = time.time()
+    cached = _product_pool_cache.get(category_query)
+    if cached and cached[0] > now:
+        return cached[1]
+
+    items, _ = _provider_search(category_query, size=100, start=1)
+    if not items:
         # 실패 시 기존 캐시(만료됐더라도)라도 재사용
         return cached[1] if cached else []
 
-    _naver_pool_cache[category_query] = (now + _NAVER_CACHE_TTL, items)
+    _product_pool_cache[category_query] = (now + _PRODUCT_CACHE_TTL, items)
     return items
 
 
@@ -1372,9 +1627,9 @@ async def recommend_outfit_products(
     }
     """
 
-    if not NAVER_CLIENT_ID or not NAVER_CLIENT_SECRET:
+    if not _active_provider():
         return {
-            "error": "네이버 API 키가 설정되지 않았습니다",
+            "error": "상품 공급원이 설정되지 않았습니다. PRODUCT_API_PROVIDER 와 API 키를 설정하세요.",
             "items": [],
             "theme": ""
         }
@@ -1398,27 +1653,14 @@ async def recommend_outfit_products(
     try:
         # 카테고리별 풀을 병렬로 조회 (순차 4회 → 동시 4회로 단축, 캐시 적중 시 네트워크 0)
         with ThreadPoolExecutor(max_workers=len(categories)) as executor:
-            pools = list(executor.map(_fetch_naver_pool, categories))
+            pools = list(executor.map(_fetch_product_pool, categories))
 
         # 각 카테고리 풀에서 무작위로 하나 선택 (매 호출마다 다른 코디)
         for category_query, pool in zip(categories, pools):
             if pool:
                 item = random.choice(pool)
-                name = item.get("title", "").replace("<b>", "").replace("</b>", "")
-                original_image_url = item.get("image", "")
-
-                proxy_image_url = f"/product-image?url={quote(original_image_url, safe='')}&w=500" if original_image_url else ""
-
-                product = {
-                    "id": str(item.get("productId", str(uuid.uuid4()))),
-                    "name": name,
-                    "brand": item.get("brand", "미지정"),
-                    "price": int(item.get("lprice", 0)),
-                    "imageUrl": proxy_image_url,
-                    "category": category_query.split()[0],  # "반팔 셔츠" → "반팔"
-                    "sizes": ["XS", "S", "M", "L", "XL"],
-                }
-                all_items.append(product)
+                # "반팔 셔츠" → "반팔"
+                all_items.append(_to_product(item, category_query.split()[0]))
 
         return {
             "items": all_items,
@@ -1472,66 +1714,33 @@ async def search_products(
             "pageSize": display,
         }
 
-    if not NAVER_CLIENT_ID or not NAVER_CLIENT_SECRET:
+    if not _active_provider():
         return {
-            "error": "네이버 API 키가 설정되지 않았습니다",
+            "error": "상품 공급원이 설정되지 않았습니다. PRODUCT_API_PROVIDER 와 API 키를 설정하세요.",
             "items": [],
-        }
-
-    try:
-        headers = {
-            "X-Naver-Client-Id": NAVER_CLIENT_ID,
-            "X-Naver-Client-Secret": NAVER_CLIENT_SECRET,
-        }
-        params = {
-            "query": query,
-            "display": display,
-            "start": (page - 1) * display + 1,
-            "sort": "sim",  # 정확도 순
-        }
-
-        response = requests.get(NAVER_SHOPPING_URL, headers=headers, params=params, timeout=10)
-        data = response.json()
-
-        # 응답 변환 (네이버 API → Product 모델)
-        items = []
-        for item in data.get("items", []):
-            # HTML 태그 제거
-            name = item.get("title", "").replace("<b>", "").replace("</b>", "")
-            original_image_url = item.get("image", "")
-
-            # 이미지 URL을 프록시로 변환 (네이버 보안 우회)
-            proxy_image_url = f"/product-image?url={quote(original_image_url, safe='')}&w=500" if original_image_url else ""
-
-            product = {
-                "id": str(item.get("productId", str(uuid.uuid4()))),
-                "name": name,
-                "brand": item.get("brand", "미지정"),
-                "price": int(item.get("lprice", 0)),
-                "imageUrl": proxy_image_url,
-                "category": category or "전체",
-                "sizes": ["XS", "S", "M", "L", "XL"],  # 기본값
-            }
-            items.append(product)
-
-        return {
-            "items": items,
-            "totalCount": data.get("total", 0),
+            "totalCount": 0,
             "currentPage": page,
             "pageSize": display,
         }
 
-    except requests.exceptions.Timeout:
-        return {
-            "error": "네이버 API 요청 타임아웃",
-            "items": [],
-        }
-    except Exception as e:
-        print(f"[검색 에러] {e}")
-        return {
-            "error": f"검색 실패: {str(e)}",
-            "items": [],
-        }
+    # 오타 교정 (예: "셧츠" → "셔츠"). 교정되면 앱이 안내할 수 있도록 함께 내려준다.
+    corrected = _correct_typo(query.strip())
+    effective_query = corrected if corrected != query.strip() else query.strip()
+
+    raw_items, total = _provider_search(
+        effective_query, size=display, start=(page - 1) * display + 1
+    )
+    items = [_to_product(item, category or "전체") for item in raw_items]
+
+    return {
+        "items": items,
+        "totalCount": total,
+        "currentPage": page,
+        "pageSize": display,
+        "query": effective_query,
+        # 원문과 다를 때만 채워진다 → 앱에서 "'셔츠'로 검색했습니다" 안내용
+        "correctedFrom": query.strip() if effective_query != query.strip() else "",
+    }
 
 
 # ── 이미지 프록시 (네이버 쇼핑 이미지 직접 로드 우회) ────────────────────
@@ -1586,6 +1795,152 @@ async def proxy_image(url: str, w: int = 0):
     except Exception as e:
         print(f"[이미지 프록시 에러] {e}")
         return {"error": f"이미지 로드 실패: {str(e)}"}
+
+
+# ── 근처 의류 매장 (네이버 지역 검색) ──────────────────────────────────────
+# 지역 검색은 쿼리당 최대 5건만 돌려주므로, 의류 관련 키워드 여러 개로 나눠 호출해
+# 중복을 제거하고 합친다. lat/lon 이 오면 거리순으로 정렬한다.
+_STORE_QUERIES = ["의류", "캐주얼웨어", "여성의류", "남성의류", "아웃도어", "신발"]
+_STORE_CACHE_TTL = 1800  # 30분 (매장 정보는 자주 바뀌지 않음)
+_store_cache: dict[str, tuple[float, list]] = {}
+
+# OpenWeatherMap 은 lang=kr 이어도 도시명을 영문으로 돌려준다(예: "Seongnam-si").
+# 네이버 지역 검색은 한글 지명이어야 결과가 나오므로 변환 표를 둔다.
+_CITY_KO = {
+    "seoul": "서울", "incheon": "인천", "busan": "부산", "daegu": "대구",
+    "daejeon": "대전", "gwangju": "광주", "ulsan": "울산", "sejong": "세종",
+    "suwon": "수원", "seongnam": "성남", "yongin": "용인", "goyang": "고양",
+    "bucheon": "부천", "ansan": "안산", "anyang": "안양", "namyangju": "남양주",
+    "hwaseong": "화성", "pyeongtaek": "평택", "uijeongbu": "의정부",
+    "siheung": "시흥", "paju": "파주", "gimpo": "김포", "gwangmyeong": "광명",
+    "gunpo": "군포", "hanam": "하남", "osan": "오산", "icheon": "이천",
+    "guri": "구리", "yangju": "양주", "pocheon": "포천", "gwacheon": "과천",
+    "cheongju": "청주", "cheonan": "천안", "jeonju": "전주", "pohang": "포항",
+    "changwon": "창원", "gimhae": "김해", "jinju": "진주", "wonju": "원주",
+    "chuncheon": "춘천", "gangneung": "강릉", "jeju": "제주", "mokpo": "목포",
+    "yeosu": "여수", "gumi": "구미", "gyeongju": "경주", "asan": "아산",
+}
+# 행정구역 접미사 (영문 표기에서 떼어낸다)
+_CITY_SUFFIXES = ("-si", "-gun", "-gu", "-do", "-eup", "-myeon", " si", " city")
+
+
+def _to_korean_region(city: str) -> str:
+    """영문 도시명을 한글 지명으로. 변환 못 하면 원문을 그대로 돌려준다."""
+    raw = (city or "").strip()
+    if not raw:
+        return ""
+    # 이미 한글이면 그대로 사용
+    if any("가" <= ch <= "힣" for ch in raw):
+        return raw
+
+    key = raw.lower()
+    for suffix in _CITY_SUFFIXES:
+        if key.endswith(suffix):
+            key = key[: -len(suffix)]
+            break
+    key = key.strip().replace("-", " ").strip()
+    # "seongnam si" 처럼 공백이 남는 경우 첫 토큰으로 한 번 더 시도
+    return _CITY_KO.get(key) or _CITY_KO.get(key.split()[0] if key else "") or raw
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """두 좌표 사이 거리(km)."""
+    r = 6371.0
+    d_lat = math.radians(lat2 - lat1)
+    d_lon = math.radians(lon2 - lon1)
+    a = (
+        math.sin(d_lat / 2) ** 2
+        + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2))
+        * math.sin(d_lon / 2) ** 2
+    )
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def _fetch_stores(region: str) -> list:
+    """지역명으로 의류 매장 목록을 모은다 (키워드별 호출 + 중복 제거, TTL 캐시)."""
+    now = time.time()
+    cached = _store_cache.get(region)
+    if cached and cached[0] > now:
+        return cached[1]
+
+    def one(keyword: str) -> list:
+        data = _naver_search("local", query=f"{region} {keyword}", display=5, sort="random")
+        return (data or {}).get("items") or []
+
+    try:
+        with ThreadPoolExecutor(max_workers=len(_STORE_QUERIES)) as executor:
+            results = list(executor.map(one, _STORE_QUERIES))
+    except Exception as e:
+        print(f"[근처 매장] 조회 실패: {e}")
+        return cached[1] if cached else []
+
+    stores, seen = [], set()
+    for group in results:
+        for it in group:
+            name = _clean_text(it.get("title"))
+            road = it.get("roadAddress", "")
+            key = (name, road)
+            if not name or key in seen:
+                continue
+            seen.add(key)
+            # 지역 검색의 mapx/mapy 는 경도·위도를 10^7 배한 정수
+            try:
+                lon = int(it.get("mapx") or 0) / 1e7
+                lat = int(it.get("mapy") or 0) / 1e7
+            except ValueError:
+                lon = lat = 0.0
+            stores.append({
+                "name": name,
+                "category": it.get("category", ""),
+                "address": road or it.get("address", ""),
+                "telephone": it.get("telephone", ""),
+                "link": it.get("link", ""),
+                "lat": lat,
+                "lon": lon,
+            })
+
+    if stores:
+        _store_cache[region] = (now + _STORE_CACHE_TTL, stores)
+    return stores
+
+
+@app.get("/stores/nearby")
+def stores_nearby(
+    city: str = "성남",
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+    limit: int = 15,
+):
+    """근처 의류 매장 목록.
+
+    요청 예시: /stores/nearby?city=성남&lat=37.4477&lon=127.1683
+    응답: {"region": "성남", "stores": [{name, category, address, telephone, link,
+                                       lat, lon, distanceKm}], "count": n}
+    """
+    if not (NAVER_CLIENT_ID and NAVER_CLIENT_SECRET):
+        return {
+            "error": "네이버 검색 API 키가 설정되지 않았습니다.",
+            "region": city, "stores": [], "count": 0,
+        }
+
+    # 날씨 API 가 돌려주는 'Seongnam-si' 같은 영문 표기를 한글 지명으로 변환
+    region = _to_korean_region(city) or "성남"
+    stores = [dict(s) for s in _fetch_stores(region)]
+
+    if lat is not None and lon is not None:
+        for s in stores:
+            s["distanceKm"] = (
+                round(_haversine_km(lat, lon, s["lat"], s["lon"]), 2)
+                if s["lat"] and s["lon"] else None
+            )
+        # 좌표 없는 매장은 뒤로
+        stores.sort(key=lambda s: (s["distanceKm"] is None, s["distanceKm"] or 0))
+    else:
+        for s in stores:
+            s["distanceKm"] = None
+
+    stores = stores[: max(1, min(limit, 50))]
+    return {"region": region, "stores": stores, "count": len(stores)}
 
 
 # ── 관리자 초기화 (한 번만 실행) ────────────────────────────────────────

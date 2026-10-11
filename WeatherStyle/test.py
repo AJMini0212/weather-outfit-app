@@ -1,7 +1,13 @@
+import os
 from google import genai
+from dotenv import load_dotenv
 
-# 발급받은 Gemini API 키를 넣어주세요
-GEMINI_API_KEY = "REMOVED_GEMINI_API_KEY"
+# .env 파일에서 GEMINI_API_KEY 를 읽습니다 (소스에 키를 적지 마세요)
+load_dotenv()
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+if not GEMINI_API_KEY:
+    raise SystemExit("GEMINI_API_KEY 가 설정되지 않았습니다. WeatherStyle/.env 를 확인하세요.")
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 
