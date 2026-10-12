@@ -140,6 +140,9 @@ rm -rf uploads/closet/*                    # 옷장 이미지까지 초기화
 |---|---|---|
 | `image` | 코디 룩북 이미지 (`PRODUCT_API_PROVIDER=image`) | 100 |
 | `local` | 근처 의류 매장 (`GET /stores/nearby`) | **쿼리당 5** |
+| `errata` | 검색어 오타 교정 (`/search/products` 에 자동 적용) | — |
+| `blog`·`cafearticle`·`webkr`·`kin`·`encyc`·`adult` | 미사용 | 100 |
+| `shop` | **종료** — 404 SE05 | — |
 
 `/stores/nearby` 는 쿼리당 5건 상한을 우회하려고 의류 키워드 6종(`_STORE_QUERIES`)을
 병렬 호출해 이름+주소로 중복 제거한 뒤 합친다. `lat`/`lon` 이 오면 하버사인으로 거리순 정렬한다.
@@ -148,9 +151,6 @@ rm -rf uploads/closet/*                    # 옷장 이미지까지 초기화
 > OpenWeatherMap 은 `lang=kr` 이어도 도시명을 영문으로 준다(`Seongnam-si`). 지역 검색은
 > 한글 지명이어야 결과가 나오므로 `_to_korean_region()` 이 변환한다(`_CITY_KO` 표).
 > 표에 없는 지명은 원문을 그대로 쓰므로 0건이 나올 수 있다 — 응답의 `region` 으로 확인 가능.
-| `errata` | 검색어 오타 교정 (`/search/products` 에 자동 적용) | — |
-| `blog`·`cafearticle`·`webkr`·`kin`·`encyc`·`adult` | 미사용 | 100 |
-| `shop` | **종료** — 404 SE05 | — |
 
 쇼핑인사이트(`datalab/shopping`)는 카테고리별 클릭 추이를 **상대값(ratio)으로만** 주므로
 상품명·가격·링크를 복원할 수 없어 쇼핑 검색의 대체가 되지 않는다.
@@ -237,7 +237,3 @@ rm -rf uploads/closet/*                    # 옷장 이미지까지 초기화
 ```bash
 flutter run --dart-define=API_BASE_URL=http://192.168.0.5:8000
 ```
-
-> **참고:** `WeatherStyle/web_build/` 의 기존 산출물은 Cloud Run 주소가 컴파일된 상태였으므로
-> `http://127.0.0.1:8000` 으로 직접 치환해 두었다 (원본은 `main.dart.js.cloudrun.bak`).
-> Flutter SDK 로 `flutter build web` 을 다시 돌리면 이 수동 패치는 필요 없다.
