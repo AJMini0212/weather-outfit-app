@@ -16,7 +16,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```
 Weather/
 ├── WeatherStyle/              # Python FastAPI 백엔드
-│   ├── main.py                # 전체 엔드포인트 (단일 파일, ~1600줄)
+│   ├── main.py                # 전체 엔드포인트 (단일 파일, ~2000줄)
 │   ├── database.py            # SQLAlchemy 엔진 / 세션 (SQLite 기본, DATABASE_URL 로 교체)
 │   ├── models.py              # ORM 모델 (User, ClosetItem, PromptTemplate)
 │   ├── auth.py                # JWT 발급·검증, bcrypt 해싱
@@ -27,13 +27,19 @@ Weather/
 │   ├── uploads/closet/        # 옷장 이미지 저장소 (gitignore 대상)
 │   ├── venv/                  # Python 3.13 가상환경 (gitignore 대상)
 │   ├── test.py                # Gemini API 연결 테스트
-│   ├── test_naver.py          # 네이버 쇼핑 API 연결 테스트
+│   ├── test_adapter.py        # 상품 공급원 어댑터 테스트 (키 불필요)
+│   ├── test_naver.py          # 네이버 검색 API 가용성 진단 (쇼핑 종료 확인용)
 │   ├── Dockerfile             # (미사용) 과거 Cloud Run 배포용
 │   └── web_build/             # flutter build web 산출물 (gitignore, / 에 서빙)
 ├── flutter/weather_outfit_app/
-│   └── lib/main.dart          # 앱 전체 코드 (단일 파일, ~6700줄)
+│   └── lib/main.dart          # 앱 전체 코드 (단일 파일, ~7000줄)
+├── UI_UX 개선 요청/            # Figma Make로 만든 UI 개선 시안 (React+Vite, git 미추적)
+├── 보드/board.fig              # 전시용 A1 보드 2장 (Figma 파일, git 미추적)
 └── deploy.sh                  # (사용 중지) 과거 Cloud Run 배포 스크립트
 ```
+
+> 루트 `README.md`·`DEVELOPMENT.md`·`WeatherStyle/DEPLOY_IAM.md` 등은 **Cloud Run/Cloud SQL 시절 문서**라
+> 현재 구조(로컬 SQLite)와 맞지 않는다. 이 파일과 충돌하면 이 파일을 따른다.
 
 ## Secrets Policy
 
@@ -217,7 +223,7 @@ rm -rf uploads/closet/*                    # 옷장 이미지까지 초기화
 - `MainScreen` (StatefulWidget) — 5탭 BottomNavigationBar + 공유 상태 보유
   - 탭 0 Home/OOTD: 실시간 날씨 + AI 추천 + 코디 카드
   - 탭 1 Weather: 온도/풍속/습도 상세
-  - 탭 2 Search: 상품 검색 (네이버 쇼핑)
+  - 탭 2 Search: 상품 검색 (`/search/products`, 활성 공급원 경유)
   - 탭 3 Cart: 장바구니
   - 탭 4 MyPage: 프로필·주문내역 진입점
 - 별도 화면: `ClosetScreen` / `ClothDetailScreen` / `ClothEditScreen` (옷장),
@@ -226,7 +232,7 @@ rm -rf uploads/closet/*                    # 옷장 이미지까지 초기화
 
 네트워크 상태(`_isLoading`, `_errorMessage`)와 날씨 데이터는 `_MainScreenState`에서 중앙 관리된다.
 
-> **주의:** `main.dart`는 6,000줄이 넘는 단일 파일이다. 수정 시 `grep`으로 클래스/메서드 위치를 먼저 찾을 것.
+> **주의:** `main.dart`는 7,000줄에 이르는 단일 파일이다. 수정 시 `grep`으로 클래스/메서드 위치를 먼저 찾을 것.
 
 ### 백엔드 주소 바꾸기
 `_baseUrl` 기본값이 플랫폼을 보고 알아서 정해지므로 보통 수정할 필요가 없다.
@@ -237,3 +243,22 @@ rm -rf uploads/closet/*                    # 옷장 이미지까지 초기화
 ```bash
 flutter run --dart-define=API_BASE_URL=http://192.168.0.5:8000
 ```
+
+### UI 개선 시안 (`UI_UX 개선 요청/`)
+Figma Make 에서 내보낸 **React 19 + Vite + Tailwind v4** 프로토타입으로, Flutter 앱과 코드를 공유하지 않는다.
+앱 전체가 `src/App.tsx` 한 파일(5탭: 홈·날씨·검색·장바구니·마이 + 스플래시)이고 디자인 토큰은
+`src/index.css` 의 `:root` 변수(`--ink`, `--accent` 등)에 있다. 데이터는 모두 하드코딩된 목업이다.
+폴더 자체의 규칙은 그 안의 `AGENTS.md` 를 따른다.
+```bash
+cd "UI_UX 개선 요청"
+npm install
+npx vite build                                   # dist/ 생성
+PORT=4173 FIGMA_DEV_SERVER_HOST=127.0.0.1 npx vite preview   # vite.config.ts 가 PORT 를 읽는다
+```
+
+### 전시 보드 (`보드/board.fig`)
+Board 01(Why/What)·Board 02(How/Who)와 전시 가이드 2장(slide-03·04, 수정 대상 아님)이 한 파일에 있다.
+`.fig` 는 zip(`canvas.fig` + `images/<sha1>`) 이고 `canvas.fig` 는 `fig-kiwi` 바이너리
+(deflate 스키마 + zstd 메시지)라 텍스트 편집이 불가능하다. Figma MCP 가 인증돼 있으면 Figma 에서 직접 수정하는
+편이 안전하며, 로컬에서 고쳐야 한다면 `kiwi-schema` 로 디코드→수정→재인코드해야 한다.
+보드 속 앱 화면은 위 UI 개선 시안을 390×844(또는 390×739) 뷰포트로 캡처한 이미지다.
