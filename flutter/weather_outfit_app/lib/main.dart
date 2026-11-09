@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter/gestures.dart';
 import 'package:http/http.dart' as http;
 import 'dart:convert';
@@ -20,9 +21,588 @@ const String _apiBaseUrlOverride = String.fromEnvironment('API_BASE_URL');
 
 final String _baseUrl = _apiBaseUrlOverride.isNotEmpty
     ? _apiBaseUrlOverride
-    : (!kIsWeb && defaultTargetPlatform == TargetPlatform.android
-        ? 'http://10.0.2.2:8000'
-        : 'http://127.0.0.1:8000');
+    : kIsWeb && !_isLocalHost(Uri.base.host)
+        // 웹 앱은 백엔드가 함께 서빙하므로, 터널·LAN 주소로 접속했다면 그 주소를 그대로 쓴다
+        ? Uri.base.origin
+        : (!kIsWeb && defaultTargetPlatform == TargetPlatform.android
+            ? 'http://10.0.2.2:8000'
+            : 'http://127.0.0.1:8000');
+
+bool _isLocalHost(String host) => host == 'localhost' || host == '127.0.0.1' || host == '::1';
+
+// ============================================================
+// 🎨 디자인 토큰 — `UI_UX 개선 요청/src/index.css` 의 :root 변수와 1:1 대응
+// ============================================================
+class AppColors {
+  AppColors._();
+  static const ink = Color(0xFF171714); // --ink : 본문·강조 배경
+  static const muted = Color(0xFF77776F); // --muted : 보조 텍스트
+  static const subtle = Color(0xFFA5A59E); // --subtle : 비활성 아이콘·플레이스홀더
+  static const paper = Color(0xFFFFFFFF); // --paper : 카드·화면 배경
+  static const onImageMuted = Color(0xFFDDDDD5); // --on-image-muted
+  static const canvas = Color(0xFFF3F2ED); // --canvas
+  static const surface = Color(0xFFF7F7F3); // --surface : 입력창·칩·지표 카드
+  static const surfaceWarm = Color(0xFFF1EFE7); // --surface-warm : 노트·통계 카드
+  static const line = Color(0xFFE7E6DF); // --line : 구분선·테두리
+  static const accent = Color(0xFF7DD3FC); // --accent : 주요 버튼·배지
+  static const accentStrong = Color(0xFF0284C7); // --accent-strong : 포인트·포커스
+  static const success = Color(0xFF2C8549); // --success
+  static const danger = Color(0xFFD64545);
+  static const inkSoft = Color(0xFF35352F); // 어두운 카드 위 보조 버튼
+  static const onInkMuted = Color(0xFFBDBDB4); // 어두운 카드 위 보조 텍스트
+}
+
+class AppRadius {
+  AppRadius._();
+  static const sm = 10.0;
+  static const md = 14.0;
+  static const lg = 18.0;
+  static const xl = 26.0;
+}
+
+/// 시안의 --shadow-soft (0 8px 24px rgb(29 30 23 / 7%))
+const List<BoxShadow> kSoftShadow = [
+  BoxShadow(color: Color(0x121D1E17), blurRadius: 24, offset: Offset(0, 8)),
+];
+
+/// 시안의 토스트: 어두운 둥근 바 + 체크 아이콘. SnackBar 대신 이 함수를 쓰면
+/// 이전 알림을 닫고 새 알림 하나만 보여준다.
+void showAppToast(BuildContext context, String message,
+    {IconData icon = Icons.check_rounded, SnackBarAction? action}) {
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: Row(
+          children: [
+            Icon(icon, size: 17, color: AppColors.paper),
+            const SizedBox(width: 9),
+            Expanded(child: Text(message)),
+          ],
+        ),
+        action: action,
+        duration: const Duration(milliseconds: 2400),
+      ),
+    );
+}
+
+/// 화면 맨 위 7px 띠 (accent 36% · ink 6% · surface-warm 나머지)
+class StatusAccentBar extends StatelessWidget {
+  const StatusAccentBar({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const SizedBox(
+      height: 7,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(flex: 36, child: ColoredBox(color: AppColors.accent)),
+          Expanded(flex: 6, child: ColoredBox(color: AppColors.ink)),
+          Expanded(flex: 58, child: ColoredBox(color: AppColors.surfaceWarm)),
+        ],
+      ),
+    );
+  }
+}
+
+/// 탭 상단 제목: 작은 회색 eyebrow + 27px 굵은 제목
+class PageHeader extends StatelessWidget {
+  final String title;
+  final String? eyebrow;
+  final Widget? trailing;
+  const PageHeader({super.key, required this.title, this.eyebrow, this.trailing});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 22),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (eyebrow != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 5),
+                    child: Text(
+                      eyebrow!,
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.muted, letterSpacing: 0.9),
+                    ),
+                  ),
+                Text(title, style: Theme.of(context).textTheme.headlineSmall),
+              ],
+            ),
+          ),
+          ?trailing,
+        ],
+      ),
+    );
+  }
+}
+
+/// 섹션 제목 (19px) + 보조 설명 + 우측 요소
+class SectionHeading extends StatelessWidget {
+  final String title;
+  final String? subtitle;
+  final Widget? trailing;
+  const SectionHeading({super.key, required this.title, this.subtitle, this.trailing});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: Theme.of(context).textTheme.titleLarge),
+              if (subtitle != null && subtitle!.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(subtitle!, style: const TextStyle(fontSize: 12, color: AppColors.muted)),
+                ),
+            ],
+          ),
+        ),
+        ?trailing,
+      ],
+    );
+  }
+}
+
+/// 작은 둥근 라벨 (기본: 반투명 ink 배경 + 흰 글씨)
+class PillTag extends StatelessWidget {
+  final String label;
+  final IconData? icon;
+  final Color background;
+  final Color foreground;
+  const PillTag(this.label, {super.key, this.icon, this.background = const Color(0xD1171714), this.foreground = AppColors.paper});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(99)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[Icon(icon, size: 12, color: foreground), const SizedBox(width: 4)],
+          Text(label, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: foreground)),
+        ],
+      ),
+    );
+  }
+}
+
+/// 빈 상태: 64px 둥근 아이콘 상자 + 제목 + 설명 (+ 선택 위젯)
+class EmptyState extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String message;
+  final Widget? child;
+  const EmptyState({super.key, required this.icon, required this.title, required this.message, this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 64,
+            height: 64,
+            decoration: BoxDecoration(color: AppColors.surfaceWarm, borderRadius: BorderRadius.circular(22)),
+            child: Icon(icon, size: 30, color: AppColors.muted),
+          ),
+          const SizedBox(height: 16),
+          Text(title, style: Theme.of(context).textTheme.titleLarge, textAlign: TextAlign.center),
+          const SizedBox(height: 8),
+          Text(message, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, height: 1.7, color: AppColors.muted)),
+          if (child != null) ...[const SizedBox(height: 22), child!],
+        ],
+      ),
+    );
+  }
+}
+
+/// 하단 5탭 내비게이션 — 활성 탭은 surface 배경 + 상단 accent-strong 막대
+class AppBottomNav extends StatelessWidget {
+  final int currentIndex;
+  final ValueChanged<int> onTap;
+  final int cartCount;
+  const AppBottomNav({super.key, required this.currentIndex, required this.onTap, this.cartCount = 0});
+
+  static const _items = [
+    (Icons.home_outlined, Icons.home_rounded, '홈'),
+    (Icons.wb_sunny_outlined, Icons.wb_sunny_rounded, '날씨'),
+    (Icons.search_rounded, Icons.search_rounded, '검색'),
+    (Icons.shopping_cart_outlined, Icons.shopping_cart_rounded, '장바구니'),
+    (Icons.person_outline_rounded, Icons.person_rounded, '마이'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: const BoxDecoration(
+        color: Color(0xF0FFFFFF),
+        border: Border(top: BorderSide(color: AppColors.line)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: SizedBox(
+            height: 58,
+            child: Row(
+              children: [
+                for (var i = 0; i < _items.length; i++)
+                  Expanded(child: _buildItem(i)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildItem(int i) {
+    final (icon, activeIcon, label) = _items[i];
+    final active = i == currentIndex;
+    final color = active ? AppColors.ink : AppColors.subtle;
+    return Semantics(
+      selected: active,
+      button: true,
+      label: label,
+      excludeSemantics: true,
+      child: InkWell(
+        onTap: () => onTap(i),
+        borderRadius: BorderRadius.circular(17),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          decoration: BoxDecoration(
+            color: active ? AppColors.surface : Colors.transparent,
+            borderRadius: BorderRadius.circular(17),
+          ),
+          child: Stack(
+            alignment: Alignment.center,
+            clipBehavior: Clip.none,
+            children: [
+              if (active)
+                Positioned(
+                  top: 4,
+                  child: Container(
+                    width: 16,
+                    height: 3,
+                    decoration: BoxDecoration(color: AppColors.accentStrong, borderRadius: BorderRadius.circular(99)),
+                  ),
+                ),
+              Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(active ? activeIcon : icon, size: 24, color: color),
+                  const SizedBox(height: 3),
+                  Text(label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color)),
+                ],
+              ),
+              if (i == 3 && cartCount > 0)
+                Positioned(
+                  top: 4,
+                  right: 13,
+                  child: Container(
+                    width: 17,
+                    height: 17,
+                    alignment: Alignment.center,
+                    decoration: const BoxDecoration(color: AppColors.ink, shape: BoxShape.circle),
+                    child: Text(
+                      cartCount > 9 ? '9+' : '$cartCount',
+                      style: const TextStyle(fontSize: 9, color: AppColors.paper, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 시안의 search-form: surface 배경 입력창 + 지우기 버튼 + ink 소형 "검색" 버튼
+class _SearchField extends StatefulWidget {
+  final TextEditingController controller;
+  final String hint;
+  final VoidCallback onSubmit;
+  final VoidCallback? onCleared;
+  final bool large;
+  const _SearchField({required this.controller, required this.hint, required this.onSubmit, this.onCleared, this.large = false});
+
+  @override
+  State<_SearchField> createState() => _SearchFieldState();
+}
+
+class _SearchFieldState extends State<_SearchField> {
+  final _focus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_rebuild);
+    _focus.addListener(_rebuild);
+  }
+
+  void _rebuild() => setState(() {});
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_rebuild);
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasText = widget.controller.text.trim().isNotEmpty;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 150),
+      height: widget.large ? 58 : 52,
+      padding: const EdgeInsets.only(left: 15, right: 6),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        border: Border.all(color: _focus.hasFocus ? AppColors.ink : AppColors.line),
+        boxShadow: _focus.hasFocus ? const [BoxShadow(color: AppColors.surfaceWarm, spreadRadius: 3)] : null,
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.search_rounded, size: widget.large ? 22 : 20, color: AppColors.ink),
+          const SizedBox(width: 10),
+          Expanded(
+            child: TextField(
+              controller: widget.controller,
+              focusNode: _focus,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => widget.onSubmit(),
+              style: const TextStyle(fontSize: 14),
+              decoration: InputDecoration(
+                hintText: widget.hint,
+                filled: false,
+                isDense: true,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                contentPadding: EdgeInsets.zero,
+              ),
+            ),
+          ),
+          if (hasText)
+            Semantics(
+              button: true,
+              label: '검색어 지우기',
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: () {
+                  widget.controller.clear();
+                  widget.onCleared?.call();
+                },
+                child: Container(
+                  width: 28,
+                  height: 28,
+                  margin: const EdgeInsets.only(right: 6),
+                  decoration: const BoxDecoration(color: AppColors.line, shape: BoxShape.circle),
+                  child: const Icon(Icons.close_rounded, size: 16, color: AppColors.muted),
+                ),
+              ),
+            ),
+          SizedBox(
+            height: 40,
+            child: FilledButton(
+              onPressed: hasText ? widget.onSubmit : null,
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
+                disabledBackgroundColor: AppColors.ink.withValues(alpha: 0.38),
+                disabledForegroundColor: AppColors.paper,
+              ),
+              child: const Text('검색', style: TextStyle(fontSize: 12)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 브랜드 마크: 흰 둥근 사각형 안의 구름 + accent 해 배지 + ink 셔츠 배지 (시안의 splash-mark)
+class BrandMark extends StatelessWidget {
+  final double size;
+  const BrandMark({super.key, this.size = 118});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = size / 118;
+    return Transform.rotate(
+      angle: -0.052,
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Container(
+              width: size,
+              height: size,
+              decoration: BoxDecoration(
+                color: const Color(0xE6FFFFFF),
+                borderRadius: BorderRadius.circular(35 * s),
+                boxShadow: const [BoxShadow(color: Color(0x330284C7), blurRadius: 45, offset: Offset(0, 18))],
+              ),
+              child: Transform.translate(
+                offset: Offset(-5 * s, 3 * s),
+                child: Icon(Icons.cloud_outlined, size: 58 * s, color: AppColors.accentStrong),
+              ),
+            ),
+            Positioned(
+              top: 12 * s,
+              right: 10 * s,
+              child: Container(
+                width: 43 * s,
+                height: 43 * s,
+                decoration: const BoxDecoration(color: AppColors.accent, shape: BoxShape.circle),
+                child: Icon(Icons.wb_sunny_outlined, size: 27 * s, color: AppColors.ink),
+              ),
+            ),
+            Positioned(
+              right: -11 * s,
+              bottom: -9 * s,
+              child: Container(
+                width: 47 * s,
+                height: 47 * s,
+                decoration: BoxDecoration(
+                  color: AppColors.ink,
+                  borderRadius: BorderRadius.circular(15 * s),
+                  border: Border.all(color: const Color(0xFFA3DFFC), width: 4 * s),
+                ),
+                child: Icon(Icons.checkroom_rounded, size: 23 * s, color: AppColors.paper),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// accent 그라데이션 배경 (스플래시·로그인 상단)
+const LinearGradient kAccentGradient = LinearGradient(
+  begin: Alignment(-0.6, -1),
+  end: Alignment(0.6, 1),
+  colors: [Color(0xFFB4E5FD), AppColors.accent],
+);
+
+/// 장바구니 수량 조절 (− 수량 +). 1개일 때 − 는 비활성
+class _QuantityStepper extends StatelessWidget {
+  final String label;
+  final int quantity;
+  final ValueChanged<int> onChanged;
+  const _QuantityStepper({required this.label, required this.quantity, required this.onChanged});
+
+  @override
+  Widget build(BuildContext context) {
+    Widget button(IconData icon, String semantic, VoidCallback? onTap) => Semantics(
+          button: true,
+          label: semantic,
+          enabled: onTap != null,
+          child: InkWell(
+            onTap: onTap,
+            child: Container(
+              width: 29,
+              height: 28,
+              color: AppColors.surface,
+              child: Icon(icon, size: 14, color: onTap == null ? AppColors.subtle : AppColors.ink),
+            ),
+          ),
+        );
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(border: Border.all(color: AppColors.line), borderRadius: BorderRadius.circular(8)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          button(Icons.remove_rounded, '$label 수량 줄이기', quantity > 1 ? () => onChanged(quantity - 1) : null),
+          SizedBox(width: 28, child: Text('$quantity', textAlign: TextAlign.center, style: const TextStyle(fontSize: 11))),
+          button(Icons.add_rounded, '$label 수량 늘리기', () => onChanged(quantity + 1)),
+        ],
+      ),
+    );
+  }
+}
+
+/// 상품 이미지 위 34px 흰 원형 찜 버튼
+class _HeartButton extends StatelessWidget {
+  final bool selected;
+  final VoidCallback onTap;
+  const _HeartButton({required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: selected ? '찜 해제' : '찜하기',
+      child: Material(
+        color: const Color(0xE6FFFFFF),
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 34,
+            height: 34,
+            child: Icon(
+              selected ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+              size: 19,
+              color: selected ? AppColors.success : AppColors.ink,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 상품 이미지 (프록시 경로) + 로딩·오류 자리표시
+class ProductImage extends StatelessWidget {
+  final String path;
+  final double? height;
+  final double? width;
+  final int cacheSize;
+  const ProductImage(this.path, {super.key, this.height, this.width, this.cacheSize = 360});
+
+  @override
+  Widget build(BuildContext context) {
+    final url = path.startsWith('http') ? path : '$_baseUrl$path';
+    return Image.network(
+      url,
+      height: height,
+      width: width ?? double.infinity,
+      fit: BoxFit.cover,
+      cacheWidth: cacheSize,
+      errorBuilder: (_, _, _) => Container(
+        height: height,
+        width: width,
+        color: AppColors.surface,
+        alignment: Alignment.center,
+        child: const Icon(Icons.checkroom_outlined, color: AppColors.subtle),
+      ),
+      loadingBuilder: (context, child, progress) =>
+          progress == null ? child : Container(height: height, width: width, color: AppColors.surface),
+    );
+  }
+}
 
 // ============================================================
 // 🛍️ 상품 & 장바구니 모델
@@ -166,13 +746,13 @@ class Order {
   Color get statusColor {
     switch (status) {
       case OrderStatus.ordered:
-        return const Color(0xFF2196F3);
+        return AppColors.accentStrong;
       case OrderStatus.preparing:
-        return const Color(0xFFFF9800);
+        return const Color(0xFFB7791F);
       case OrderStatus.shipping:
-        return const Color(0xFF9C27B0);
+        return AppColors.ink;
       case OrderStatus.delivered:
-        return const Color(0xFF4CAF50);
+        return AppColors.success;
     }
   }
 
@@ -424,6 +1004,20 @@ final List<Product> _allProducts = [
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 웹은 번들 폰트를 첫 프레임 이후에 내려받아, 그 사이 한글이 □ 로 보인다.
+  // 스플래시부터 바로 제대로 보이도록 첫 프레임 전에 미리 불러온다.
+  if (kIsWeb) {
+    try {
+      await (FontLoader('NotoSansKR')
+            ..addFont(rootBundle.load('assets/fonts/NotoSansKR-Regular.otf'))
+            ..addFont(rootBundle.load('assets/fonts/NotoSansKR-Medium.otf'))
+            ..addFont(rootBundle.load('assets/fonts/NotoSansKR-Bold.otf')))
+          .load()
+          .timeout(const Duration(seconds: 6));
+    } catch (_) {
+      // 실패해도 앱은 그대로 띄운다 (엔진이 나중에 폰트를 적용한다)
+    }
+  }
   runApp(const WeatherStyleApp());
 }
 
@@ -439,6 +1033,151 @@ class _AppScrollBehavior extends MaterialScrollBehavior {
       };
 }
 
+/// 시안(index.css)의 타이포·버튼·입력창·칩 규칙을 Material 테마로 옮긴 것.
+/// 화면 코드는 가능한 한 이 테마를 따르고, 예외만 AppColors 로 직접 지정한다.
+ThemeData _buildAppTheme() {
+  const scheme = ColorScheme.light(
+    primary: AppColors.ink,
+    onPrimary: AppColors.paper,
+    secondary: AppColors.accent,
+    onSecondary: AppColors.ink,
+    tertiary: AppColors.accentStrong,
+    surface: AppColors.paper,
+    onSurface: AppColors.ink,
+    surfaceContainerHighest: AppColors.surface,
+    outline: AppColors.line,
+    outlineVariant: AppColors.line,
+    error: AppColors.danger,
+  );
+  final base = ThemeData(
+    useMaterial3: true,
+    colorScheme: scheme,
+    fontFamily: 'NotoSansKR',
+    scaffoldBackgroundColor: AppColors.paper,
+    splashFactory: InkSparkle.splashFactory,
+  );
+  final roundedSm = RoundedRectangleBorder(borderRadius: BorderRadius.circular(12));
+  return base.copyWith(
+    textTheme: base.textTheme
+        .apply(bodyColor: AppColors.ink, displayColor: AppColors.ink)
+        .copyWith(
+          headlineSmall: const TextStyle(fontSize: 27, fontWeight: FontWeight.w700, letterSpacing: -1.1, height: 1.25),
+          titleLarge: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700, letterSpacing: -0.5),
+          titleMedium: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          bodyMedium: const TextStyle(fontSize: 13, height: 1.5),
+          bodySmall: const TextStyle(fontSize: 11, color: AppColors.muted),
+        ),
+    appBarTheme: const AppBarTheme(
+      backgroundColor: AppColors.paper,
+      foregroundColor: AppColors.ink,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      centerTitle: false,
+      titleTextStyle: TextStyle(fontFamily: 'NotoSansKR', fontSize: 19, fontWeight: FontWeight.w700, color: AppColors.ink, letterSpacing: -0.5),
+      iconTheme: IconThemeData(color: AppColors.ink),
+    ),
+    dividerTheme: const DividerThemeData(color: AppColors.line, thickness: 1, space: 1),
+    iconTheme: const IconThemeData(color: AppColors.ink),
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: ElevatedButton.styleFrom(
+        backgroundColor: AppColors.accent,
+        foregroundColor: AppColors.ink,
+        disabledBackgroundColor: AppColors.line,
+        disabledForegroundColor: AppColors.subtle,
+        elevation: 0,
+        shape: roundedSm,
+        textStyle: const TextStyle(fontFamily: 'NotoSansKR', fontSize: 14, fontWeight: FontWeight.w700),
+        minimumSize: const Size(0, 44),
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        backgroundColor: AppColors.ink,
+        foregroundColor: AppColors.paper,
+        shape: roundedSm,
+        textStyle: const TextStyle(fontFamily: 'NotoSansKR', fontSize: 13, fontWeight: FontWeight.w700),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: AppColors.ink,
+        backgroundColor: AppColors.paper,
+        side: const BorderSide(color: AppColors.line),
+        shape: roundedSm,
+        textStyle: const TextStyle(fontFamily: 'NotoSansKR', fontSize: 13, fontWeight: FontWeight.w700),
+        minimumSize: const Size(0, 40),
+      ),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(
+        foregroundColor: AppColors.muted,
+        textStyle: const TextStyle(fontFamily: 'NotoSansKR', fontSize: 12, fontWeight: FontWeight.w600),
+      ),
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: AppColors.surface,
+      hintStyle: const TextStyle(color: AppColors.subtle, fontSize: 14),
+      labelStyle: const TextStyle(color: AppColors.muted, fontSize: 14),
+      floatingLabelStyle: const TextStyle(color: AppColors.ink, fontWeight: FontWeight.w600),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 15, vertical: 15),
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppRadius.md), borderSide: const BorderSide(color: AppColors.line)),
+      enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(AppRadius.md), borderSide: const BorderSide(color: AppColors.line)),
+      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(AppRadius.md), borderSide: const BorderSide(color: AppColors.ink, width: 1.4)),
+      errorBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(AppRadius.md), borderSide: const BorderSide(color: AppColors.danger)),
+    ),
+    chipTheme: base.chipTheme.copyWith(
+      backgroundColor: AppColors.surface,
+      selectedColor: AppColors.ink,
+      side: BorderSide.none,
+      shape: const StadiumBorder(),
+      labelStyle: const TextStyle(fontFamily: 'NotoSansKR', fontSize: 12, color: AppColors.muted),
+      secondaryLabelStyle: const TextStyle(fontFamily: 'NotoSansKR', fontSize: 12, color: AppColors.paper, fontWeight: FontWeight.w700),
+      checkmarkColor: AppColors.paper,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    ),
+    cardTheme: CardThemeData(
+      color: AppColors.paper,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(17),
+        side: const BorderSide(color: AppColors.line),
+      ),
+    ),
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: AppColors.ink,
+      contentTextStyle: const TextStyle(fontFamily: 'NotoSansKR', color: AppColors.paper, fontSize: 13, fontWeight: FontWeight.w600),
+      actionTextColor: AppColors.accent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+      insetPadding: const EdgeInsets.fromLTRB(22, 0, 22, 10),
+      elevation: 8,
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: AppColors.paper,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
+    ),
+    bottomSheetTheme: const BottomSheetThemeData(
+      backgroundColor: AppColors.paper,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.xl))),
+    ),
+    progressIndicatorTheme: const ProgressIndicatorThemeData(color: AppColors.accentStrong),
+    dropdownMenuTheme: const DropdownMenuThemeData(
+      menuStyle: MenuStyle(backgroundColor: WidgetStatePropertyAll(AppColors.paper)),
+    ),
+    tabBarTheme: const TabBarThemeData(
+      labelColor: AppColors.ink,
+      unselectedLabelColor: AppColors.subtle,
+      indicatorColor: AppColors.accentStrong,
+    ),
+  );
+}
+
 class WeatherStyleApp extends StatelessWidget {
   const WeatherStyleApp({super.key});
 
@@ -448,16 +1187,7 @@ class WeatherStyleApp extends StatelessWidget {
       title: 'Weather Style',
       debugShowCheckedModeBanner: false,
       scrollBehavior: _AppScrollBehavior(),
-      theme: ThemeData(
-        scaffoldBackgroundColor: Colors.white,
-        primaryColor: Colors.black,
-        colorScheme: const ColorScheme.light(
-          primary: Colors.black,
-          secondary: Colors.grey,
-        ),
-        fontFamily: 'Pretendard',
-        useMaterial3: true,
-      ),
+      theme: _buildAppTheme(),
       home: const AuthWrapper(),
     );
   }
@@ -469,6 +1199,7 @@ class MainScreen extends StatefulWidget {
   final String userEmail;
   final String userAge;
   final String userStyle;
+  final String userGender; // '남성' / '여성' / '' (선택 안 함)
 
   const MainScreen({
     super.key,
@@ -477,6 +1208,7 @@ class MainScreen extends StatefulWidget {
     this.userEmail = '',
     this.userAge = '20대',
     this.userStyle = '캐주얼',
+    this.userGender = '',
   });
 
   @override
@@ -492,6 +1224,7 @@ class _MainScreenState extends State<MainScreen> {
   late String _userEmail;
   late String _userAge;
   late String _userStyle;
+  late String _userGender;
 
   bool get _isLoggedIn => _token.isNotEmpty;
 
@@ -517,16 +1250,23 @@ class _MainScreenState extends State<MainScreen> {
 
   // AI 날씨 기반 추천 코디
   List<Product> _recommendedOutfit = [];
+
+  // AI 착장 미리보기 (Gemini 이미지 생성 — 버튼을 눌렀을 때만, 유료)
+  String? _aiPreviewUrl;
+  bool _aiPreviewLoading = false;
   String _outfitTheme = '';
 
   // 날씨 상세 데이터 (날씨 탭에서 사용)
   double _humidity = 0.0;
   double _windSpeed = 0.0;
+  double? _feelsLike; // 체감온도
+  int? _pressure; // hPa
+  int? _visibilityM; // 미터
+  Map<String, dynamic>? _airQuality; // {aqi: 1~5, pm2_5, pm10} — 조회 실패 시 null
 
   // 검색
   final _searchController = TextEditingController();
   final _cityController = TextEditingController();
-  String _searchQuery = '';
   String _selectedCategory = '전체';
   final List<String> _recentSearches = [];
   final List<String> _recentCities = [];
@@ -535,8 +1275,9 @@ class _MainScreenState extends State<MainScreen> {
   // 장바구니
   final List<CartItem> _cartItems = [];
 
-  // 찜하기
+  // 찜하기 — 검색·추천 결과는 매번 바뀌므로 찜한 상품 객체를 함께 보관한다
   final Set<String> _wishlist = {};
+  final Map<String, Product> _wishlistProducts = {};
 
   // 주문
   final List<Order> _orders = [];
@@ -569,6 +1310,7 @@ class _MainScreenState extends State<MainScreen> {
     _userEmail = widget.userEmail;
     _userAge = widget.userAge;
     _userStyle = widget.userStyle;
+    _userGender = widget.userGender;
     _loadCitiesFromPreferences();
     _initLocationAndFetch();
   }
@@ -611,7 +1353,7 @@ class _MainScreenState extends State<MainScreen> {
   // ==========================================
   // 🛍️ [CART] 장바구니 기능
   // ==========================================
-  void addToCart(Product product, String size) {
+  void addToCart(Product product, String size, {bool showMessage = true}) {
     setState(() {
       final existing = _cartItems.indexWhere(
         (item) => item.product.id == product.id && item.size == size,
@@ -622,12 +1364,8 @@ class _MainScreenState extends State<MainScreen> {
         _cartItems.add(CartItem(product: product, size: size));
       }
     });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('${product.name}을(를) 장바구니에 추가했습니다.'),
-        duration: const Duration(seconds: 2),
-      ),
-    );
+    if (!showMessage) return;
+    showAppToast(context, '장바구니에 담았어요');
   }
 
   // ==========================================
@@ -637,8 +1375,10 @@ class _MainScreenState extends State<MainScreen> {
     setState(() {
       if (_wishlist.contains(product.id)) {
         _wishlist.remove(product.id);
+        _wishlistProducts.remove(product.id);
       } else {
         _wishlist.add(product.id);
+        _wishlistProducts[product.id] = product;
       }
     });
   }
@@ -700,15 +1440,25 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   void _addOutfitToCart() {
-    for (final product in _recommendedOutfit) {
-      addToCart(product, product.sizes.isNotEmpty ? product.sizes.first : 'F');
+    // 가격·구매 링크가 없는 상품(image 공급원)은 담지 않는다 — 개별 담기 버튼과 같은 기준
+    final purchasable = _recommendedOutfit.where((p) => p.purchasable).toList();
+    final skipped = _recommendedOutfit.length - purchasable.length;
+    for (final product in purchasable) {
+      addToCart(
+        product,
+        product.sizes.isNotEmpty ? product.sizes.first : 'F',
+        showMessage: false,
+      );
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('${_recommendedOutfit.length}개 상품이 장바구니에 추가되었습니다.'),
-        duration: const Duration(seconds: 2),
-      ),
-    );
+    final String message;
+    if (purchasable.isEmpty) {
+      message = '구매 가능한 상품이 없습니다. (가격 정보가 없는 상품)';
+    } else if (skipped > 0) {
+      message = '${purchasable.length}개 상품을 담았습니다. 가격 정보가 없는 $skipped개는 제외했어요.';
+    } else {
+      message = '${purchasable.length}개 상품이 장바구니에 추가되었습니다.';
+    }
+    showAppToast(context, message, icon: purchasable.isEmpty ? Icons.info_outline_rounded : Icons.check_rounded);
   }
 
   Future<void> _fetchOutfitProducts(double temperature, String weatherStatus) async {
@@ -733,6 +1483,7 @@ class _MainScreenState extends State<MainScreen> {
 
         setState(() {
           _recommendedOutfit = [];
+          _aiPreviewUrl = null; // 코디가 바뀌면 이전 착장 이미지는 맞지 않는다
           for (var item in data['items'] ?? []) {
             _recommendedOutfit.add(
               Product.fromJson(item as Map<String, dynamic>),
@@ -1021,6 +1772,12 @@ class _MainScreenState extends State<MainScreen> {
           // 상세 날씨 데이터 (날씨 탭용)
           _humidity = (data['humidity'] ?? 0).toDouble();
           _windSpeed = (data['wind_speed'] ?? 0).toDouble();
+          _feelsLike = (data['feels_like'] as num?)?.toDouble();
+          _pressure = (data['pressure'] as num?)?.toInt();
+          _visibilityM = (data['visibility'] as num?)?.toInt();
+          _airQuality = data['air_quality'] is Map
+              ? Map<String, dynamic>.from(data['air_quality'])
+              : null;
 
           // 추천 코디 사진 (첫 번째 옷 사용)
           if (data['recommended_clothes'] != null &&
@@ -1085,46 +1842,66 @@ class _MainScreenState extends State<MainScreen> {
   void _showEditProfileDialog() {
     String selectedAge = _userAge;
     String selectedStyle = _userStyle;
+    String selectedGender = _userGender;
+
+    Widget group(String label, List<(String, String)> options, String value, ValueChanged<String> onSelect) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.muted)),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 7,
+              runSpacing: 7,
+              children: [
+                for (final (v, text) in options)
+                  ChoiceChip(
+                    label: Text(text),
+                    selected: v == value,
+                    showCheckmark: false,
+                    onSelected: (_) => onSelect(v),
+                    labelStyle: TextStyle(
+                      fontSize: 12,
+                      color: v == value ? AppColors.paper : AppColors.muted,
+                      fontWeight: v == value ? FontWeight.w700 : FontWeight.w400,
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
 
     showDialog(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: const Text('스타일 프로필 수정'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButtonFormField<String>(
-                initialValue: selectedAge,
-                decoration: const InputDecoration(labelText: '연령대'),
-                items: ['10대', '20대', '30대', '40대', '50대이상']
-                    .map((e) => DropdownMenuItem(value: e, child: Text(e)))
-                    .toList(),
-                onChanged: (v) => setDialogState(() => selectedAge = v!),
-              ),
-              const SizedBox(height: 16),
-              DropdownButtonFormField<String>(
-                initialValue: selectedStyle,
-                decoration: const InputDecoration(labelText: '스타일'),
-                items: ['캐주얼', '스트릿', '포멀', '스포티', '미니멀']
-                    .map((e) => DropdownMenuItem(value: e, child: Text(e)))
-                    .toList(),
-                onChanged: (v) => setDialogState(() => selectedStyle = v!),
-              ),
-            ],
+          title: const Text('스타일 프로필'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                group('성별 (AI 착장 이미지에 사용)', const [('남성', '남성'), ('여성', '여성'), ('', '선택 안 함')], selectedGender,
+                    (v) => setDialogState(() => selectedGender = v)),
+                group('연령대', [for (final a in const ['10대', '20대', '30대', '40대', '50대이상']) (a, a)], selectedAge,
+                    (v) => setDialogState(() => selectedAge = v)),
+                group('선호 스타일', [for (final a in const ['캐주얼', '스트릿', '포멀', '스포티', '미니멀']) (a, a)], selectedStyle,
+                    (v) => setDialogState(() => selectedStyle = v)),
+              ],
+            ),
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('취소'),
-            ),
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('취소')),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.black),
               onPressed: () async {
                 Navigator.pop(context);
-                await _updateProfile(selectedAge, selectedStyle);
+                await _updateProfile(selectedAge, selectedStyle, selectedGender);
               },
-              child: const Text('저장', style: TextStyle(color: Colors.white)),
+              child: const Text('저장'),
             ),
           ],
         ),
@@ -1132,7 +1909,7 @@ class _MainScreenState extends State<MainScreen> {
     );
   }
 
-  Future<void> _updateProfile(String age, String style) async {
+  Future<void> _updateProfile(String age, String style, String gender) async {
     try {
       final response = await http.put(
         Uri.parse('$_baseUrl/auth/profile'),
@@ -1140,13 +1917,17 @@ class _MainScreenState extends State<MainScreen> {
           'Authorization': 'Bearer $_token',
           'Content-Type': 'application/json',
         },
-        body: jsonEncode({'age': age, 'style': style}),
+        body: jsonEncode({'age': age, 'style': style, 'gender': gender}),
       );
       if (response.statusCode == 200) {
+        final genderChanged = gender != _userGender;
         setState(() {
           _userAge = age;
           _userStyle = style;
+          _userGender = gender;
+          if (genderChanged) _aiPreviewUrl = null; // 다른 성별로 다시 생성하도록
         });
+        showAppToast(context, '스타일 프로필을 저장했어요');
         fetchWeatherData(); // 변경된 스타일로 AI 추천 갱신
       }
     } catch (e) {
@@ -1198,7 +1979,7 @@ class _MainScreenState extends State<MainScreen> {
                 const SizedBox(height: 8),
                 Text(
                   errorMsg,
-                  style: const TextStyle(color: Colors.red, fontSize: 13),
+                  style: const TextStyle(color: AppColors.danger, fontSize: 13),
                 ),
               ],
             ],
@@ -1209,7 +1990,7 @@ class _MainScreenState extends State<MainScreen> {
               child: const Text('취소'),
             ),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.black),
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.ink),
               onPressed: () async {
                 if (newPwController.text != confirmPwController.text) {
                   setDialogState(() => errorMsg = '새 비밀번호가 일치하지 않습니다.');
@@ -1234,9 +2015,7 @@ class _MainScreenState extends State<MainScreen> {
                   if (response.statusCode == 200) {
                     if (mounted) {
                       Navigator.pop(context);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('비밀번호가 변경되었습니다.')),
-                      );
+                      showAppToast(context, '비밀번호가 변경되었습니다.');
                     }
                   } else {
                     final data = jsonDecode(utf8.decode(response.bodyBytes));
@@ -1268,7 +2047,7 @@ class _MainScreenState extends State<MainScreen> {
             child: const Text('취소'),
           ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.danger),
             onPressed: () async {
               Navigator.pop(context);
               try {
@@ -1285,14 +2064,13 @@ class _MainScreenState extends State<MainScreen> {
                     _userEmail = '';
                     _userAge = '20대';
                     _userStyle = '캐주얼';
+                    _userGender = '';
                     _selectedIndex = 0;
                   });
                 }
               } catch (_) {
                 if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('서버와 연결할 수 없습니다.')),
-                  );
+                  showAppToast(context, '서버와 연결할 수 없습니다.', icon: Icons.error_outline_rounded);
                 }
               }
             },
@@ -1312,6 +2090,7 @@ class _MainScreenState extends State<MainScreen> {
       _userEmail = '';
       _userAge = '20대';
       _userStyle = '캐주얼';
+      _userGender = '';
       _selectedIndex = 0;
     });
   }
@@ -1333,6 +2112,7 @@ class _MainScreenState extends State<MainScreen> {
           _userEmail = result['email'];
           _userAge = result['age'];
           _userStyle = result['style'];
+          _userGender = result['gender'] ?? '';
           _selectedIndex = index;
         });
         fetchWeatherData();
@@ -1350,492 +2130,510 @@ class _MainScreenState extends State<MainScreen> {
   Widget build(BuildContext context) {
     // 5개의 탭 화면 리스트
     final List<Widget> pages = [
-      _buildHomeScreen(), // 0: 홈 (진짜 데이터 연동)
-      _buildWeatherScreen(), // 1: 날씨 (진짜 데이터 연동)
-      _buildSearchScreen(), // 2: 검색 (준비 중)
-      _buildCartScreen(), // 3: 장바구니 (준비 중)
-      _buildMyPageScreen(), // 4: 마이 (준비 중)
+      _buildHomeScreen(), // 0: 홈
+      _buildWeatherScreen(), // 1: 날씨
+      _buildSearchScreen(), // 2: 검색
+      _buildCartScreen(), // 3: 장바구니
+      _buildMyPageScreen(), // 4: 마이
     ];
+    final cartCount = _cartItems.fold<int>(0, (sum, item) => sum + item.quantity);
 
     return Scaffold(
-      backgroundColor: Colors.white,
-      body: SafeArea(child: pages[_selectedIndex]),
-      bottomNavigationBar: BottomNavigationBar(
-        type: BottomNavigationBarType.fixed,
-        backgroundColor: Colors.white,
-        selectedItemColor: Colors.black,
-        unselectedItemColor: Colors.grey[400],
-        showSelectedLabels: true,
-        showUnselectedLabels: true,
-        selectedFontSize: 11,
-        unselectedFontSize: 11,
+      backgroundColor: AppColors.paper,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            const StatusAccentBar(),
+            Expanded(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 220),
+                switchInCurve: Curves.easeOut,
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(
+                    position: Tween(begin: const Offset(0, 0.008), end: Offset.zero).animate(animation),
+                    child: child,
+                  ),
+                ),
+                child: KeyedSubtree(key: ValueKey(_selectedIndex), child: pages[_selectedIndex]),
+              ),
+            ),
+          ],
+        ),
+      ),
+      bottomNavigationBar: AppBottomNav(
         currentIndex: _selectedIndex,
         onTap: _onItemTapped,
-        items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.home_outlined),
-            activeIcon: Icon(Icons.home),
-            label: '홈',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.wb_sunny_outlined),
-            activeIcon: Icon(Icons.wb_sunny),
-            label: '날씨',
-          ),
-          BottomNavigationBarItem(icon: Icon(Icons.search), label: '검색'),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.shopping_cart_outlined),
-            label: '장바구니',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.person_outline),
-            label: '마이',
-          ),
-        ],
+        cartCount: cartCount,
       ),
     );
   }
 
   // ==========================================
-  // 🏠 [탭 0] 홈 화면 (OOTD) - 진짜 데이터 연동
+  // 🏠 [탭 0] 홈 화면 (OOTD)
   // ==========================================
   Widget _buildHomeScreen() {
-    String todayDate = DateFormat('yyyy년 M월 d일').format(DateTime.now());
-
     if (_isLoading) {
       return const Center(
-        child: CircularProgressIndicator(color: Colors.black),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(height: 16),
+            Text('오늘의 날씨와 코디를 준비하고 있어요', style: TextStyle(fontSize: 12, color: AppColors.muted)),
+          ],
+        ),
       );
     }
 
     if (_errorMessage.isNotEmpty) {
       return Center(
-        child: Text(
-          _errorMessage,
-          textAlign: TextAlign.center,
-          style: const TextStyle(color: Colors.red),
+        child: EmptyState(
+          icon: Icons.cloud_off_outlined,
+          title: '날씨를 불러오지 못했어요',
+          message: _errorMessage,
+          child: FilledButton.icon(
+            onPressed: fetchWeatherData,
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+            label: const Text('다시 시도'),
+          ),
         ),
       );
     }
 
     return RefreshIndicator(
-      color: Colors.black,
       onRefresh: fetchWeatherData,
       child: ListView(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.only(top: 18, bottom: 28),
         physics: const AlwaysScrollableScrollPhysics(),
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                "OOTD",
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-              ),
-              IconButton(
-                icon: const Icon(Icons.sync),
-                onPressed: fetchWeatherData,
-              ),
-            ],
-          ),
-          const SizedBox(height: 20),
-
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    todayDate,
-                    style: const TextStyle(color: Colors.grey, fontSize: 14),
-                  ),
-                  Text(
-                    _city,
-                    style: const TextStyle(color: Colors.grey, fontSize: 14),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    "${_temperature.toInt()}°",
-                    style: const TextStyle(
-                      fontSize: 60,
-                      fontWeight: FontWeight.w300,
-                      height: 1.0,
-                    ),
-                  ),
-                ],
-              ),
-              Column(
-                children: [
-                  const Icon(Icons.wb_sunny_outlined, size: 40),
-                  const SizedBox(height: 5),
-                  Text(
-                    _weatherStatus,
-                    style: const TextStyle(fontSize: 14),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 40),
-
-          const Text(
-            "오늘의 추천 코디",
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 6),
-          if (_outfitTheme.isNotEmpty)
-            Text(
-              _outfitTheme,
-              style: const TextStyle(fontSize: 13, color: Colors.grey),
-            ),
-          const SizedBox(height: 16),
-
-          if (_recommendedOutfit.isEmpty)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Image.network(
-                _ootdImageUrl,
-                height: 360,
-                width: double.infinity,
-                fit: BoxFit.cover,
-                errorBuilder: (context, error, stackTrace) => Container(
-                  height: 360,
-                  color: Colors.grey[100],
-                  child: const Center(
-                    child: Icon(
-                      Icons.image_not_supported_outlined,
-                      size: 48,
-                      color: Colors.grey,
-                    ),
-                  ),
-                ),
-              ),
-            )
-          else
-            _buildOutfitCards(),
-
-          const SizedBox(height: 30),
-
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                "AI 스타일리스트 추천",
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-              ),
-              IconButton(
-                icon: const Icon(
-                  Icons.refresh,
-                  color: Colors.black87,
-                  size: 20,
-                ),
-                onPressed: _isLoading ? null : _getNewRecommendation,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(),
-                tooltip: "다른 추천 보기",
-              ),
-            ],
-          ),
-          const SizedBox(height: 15),
-          Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: Colors.black,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Icon(
-                      Icons.auto_awesome,
-                      color: Colors.white,
-                      size: 20,
-                    ),
-                    const SizedBox(width: 10),
-                    if (_isLoading)
-                      const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(
-                          color: Colors.white,
-                          strokeWidth: 2,
-                        ),
-                      )
-                    else
-                      Expanded(
-                        child: Text(
-                          _aiRecommendation,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 15,
-                            height: 1.5,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ],
+          _buildWeatherHero(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(22, 30, 22, 0),
+            child: SectionHeading(
+              title: '오늘의 추천 코디',
+              subtitle: _outfitTheme.isNotEmpty ? _outfitTheme : '오늘 날씨에 맞춘 코디예요',
+              trailing: _recommendedOutfit.isEmpty
+                  ? null
+                  : Text('${_recommendedOutfit.length}개 추천', style: const TextStyle(fontSize: 11, color: AppColors.muted)),
             ),
           ),
-          const SizedBox(height: 20),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(22, 16, 22, 0),
+            child: _buildLookPreview(),
+          ),
+          if (_recommendedOutfit.isNotEmpty) _buildOutfitCards(),
+          _buildStylistNote(),
         ],
       ),
     );
   }
 
-  // 옷 조합 추천 아이템 카드
+  /// 홈 상단 날씨 카드: ink 배경 + 우상단 accent 원 + 큰 기온
+  Widget _buildWeatherHero() {
+    final today = DateFormat('M월 d일').format(DateTime.now());
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 190),
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(color: AppColors.ink, borderRadius: BorderRadius.circular(AppRadius.xl)),
+        child: Stack(
+          children: [
+            Positioned(
+              right: -75,
+              top: -75,
+              child: Container(
+                width: 170,
+                height: 170,
+                decoration: BoxDecoration(color: AppColors.accent.withValues(alpha: 0.92), shape: BoxShape.circle),
+              ),
+            ),
+            Positioned(
+              right: 14,
+              top: 14,
+              child: Semantics(
+                label: '날씨 새로고침',
+                button: true,
+                child: InkWell(
+                  onTap: fetchWeatherData,
+                  customBorder: const CircleBorder(),
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Icon(_weatherIcon(_weatherStatus), size: 44, color: AppColors.ink),
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 23, 20, 23),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('$today · $_city', style: const TextStyle(color: Color(0xFFC7C7BE), fontSize: 13)),
+                  const SizedBox(height: 9),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Text(
+                        '${_temperature.round()}°',
+                        style: const TextStyle(
+                          color: AppColors.paper,
+                          fontSize: 62,
+                          fontWeight: FontWeight.w700,
+                          height: 1,
+                          letterSpacing: -4,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Flexible(
+                        child: PillTag(
+                          _weatherStatus,
+                          icon: _weatherIcon(_weatherStatus),
+                          background: AppColors.accent,
+                          foreground: AppColors.ink,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _feelsLike != null
+                        ? '체감 ${_feelsLike!.round()}° · 습도 ${_humidity.round()}%'
+                        : '습도 ${_humidity.round()}% · 바람 ${_windSpeed.toStringAsFixed(1)}m/s',
+                    style: const TextStyle(color: Color(0xFFD5D5CD), fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 날씨 상태 문자열 → 아이콘
+  IconData _weatherIcon(String status) {
+    if (status.contains('비') || status.contains('소나기')) return Icons.umbrella_outlined;
+    if (status.contains('눈')) return Icons.ac_unit_rounded;
+    if (status.contains('구름') || status.contains('흐림')) return Icons.cloud_outlined;
+    if (status.contains('안개') || status.contains('박무')) return Icons.blur_on_rounded;
+    if (status.contains('천둥') || status.contains('뇌우')) return Icons.thunderstorm_outlined;
+    return Icons.wb_sunny_outlined;
+  }
+
+  /// 추천 코디 상품 이미지로 "입은 모습" 이미지를 생성한다 (/outfit-preview)
+  Future<void> _generateAiPreview() async {
+    if (_recommendedOutfit.isEmpty || _aiPreviewLoading) return;
+    setState(() => _aiPreviewLoading = true);
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$_baseUrl/outfit-preview'),
+            headers: {
+              'Content-Type': 'application/json',
+              if (_isLoggedIn) 'Authorization': 'Bearer $_token',
+            },
+            body: jsonEncode({
+              'image_urls': [
+                for (final p in _recommendedOutfit) p.fullImageUrl.startsWith('http') ? p.fullImageUrl : p.imageUrl,
+              ],
+              'items': [for (final p in _recommendedOutfit) '${p.category} ${p.name}'],
+              'temperature': _temperature,
+              'weather_status': _weatherStatus,
+              'style': _userStyle,
+              'age': _userAge,
+              'gender': _userGender,
+            }),
+          )
+          .timeout(const Duration(seconds: 150));
+      if (!mounted) return;
+      final data = jsonDecode(utf8.decode(response.bodyBytes));
+      if (response.statusCode == 200) {
+        setState(() => _aiPreviewUrl = '$_baseUrl${data['image_url']}');
+      } else {
+        showAppToast(context, data['detail'] ?? 'AI 이미지를 만들지 못했어요.', icon: Icons.error_outline_rounded);
+      }
+    } catch (_) {
+      if (mounted) showAppToast(context, 'AI 이미지를 만들지 못했어요. 잠시 후 다시 시도해 주세요.', icon: Icons.error_outline_rounded);
+    } finally {
+      if (mounted) setState(() => _aiPreviewLoading = false);
+    }
+  }
+
+  /// "AI 착장 미리보기" — 추천 코디의 대표 이미지를 크게 보여준다
+  Widget _buildLookPreview() {
+    final heroPath = _recommendedOutfit.isNotEmpty
+        ? _recommendedOutfit.first.imageUrl.replaceFirst('w=500', 'w=900')
+        : _ootdImageUrl;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(19),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOut,
+        // AI 이미지(세로 3:4)가 나오면 전신이 보이도록 칸을 세로로 늘린다
+        height: _aiPreviewUrl != null ? 440 : 280,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            _aiPreviewUrl != null
+                ? Image.network(_aiPreviewUrl!, fit: BoxFit.cover, alignment: Alignment.topCenter)
+                : ProductImage(heroPath, height: 280, cacheSize: 900),
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.bottomCenter,
+                  end: Alignment(0, -0.16),
+                  colors: [Color(0xC710100E), Color(0x0010100E)],
+                ),
+              ),
+            ),
+            Positioned(
+              left: 15,
+              right: 15,
+              bottom: 14,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('AI 착장 미리보기', style: TextStyle(color: AppColors.paper, fontSize: 14, fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 3),
+                        Text(
+                          _aiPreviewUrl != null
+                              ? '추천 코디를 바탕으로 AI가 그린 이미지예요'
+                              : '${_temperature.round()}° $_weatherStatus에 맞춘 $_userStyle 코디',
+                          style: const TextStyle(color: AppColors.onImageMuted, fontSize: 10),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_aiPreviewUrl != null)
+                    const PillTag('AI 생성', icon: Icons.auto_awesome_rounded, background: AppColors.accent, foreground: AppColors.ink)
+                  else if (_recommendedOutfit.isNotEmpty)
+                    FilledButton.icon(
+                      onPressed: _aiPreviewLoading ? null : _generateAiPreview,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.accent,
+                        foregroundColor: AppColors.ink,
+                        minimumSize: const Size(0, 34),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        shape: const StadiumBorder(),
+                        textStyle: const TextStyle(fontFamily: 'NotoSansKR', fontSize: 11, fontWeight: FontWeight.w800),
+                      ),
+                      icon: const Icon(Icons.auto_awesome_rounded, size: 15),
+                      label: const Text('AI로 입어보기'),
+                    )
+                  else
+                    const PillTag('추천', background: AppColors.accent, foreground: AppColors.ink),
+                ],
+              ),
+            ),
+            if (_aiPreviewLoading)
+              Container(
+                color: const Color(0xB3171714),
+                alignment: Alignment.center,
+                child: const Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(width: 30, height: 30, child: CircularProgressIndicator(strokeWidth: 3, color: AppColors.accent)),
+                    SizedBox(height: 14),
+                    Text('AI가 추천 코디를 입혀 보는 중이에요', style: TextStyle(color: AppColors.paper, fontSize: 13, fontWeight: FontWeight.w700)),
+                    SizedBox(height: 4),
+                    Text('10~20초 정도 걸려요', style: TextStyle(color: AppColors.onImageMuted, fontSize: 11)),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   // ==========================================
-  // 👗 AI 코디 아이템 카드 위젯
+  // 👗 AI 코디 아이템 카드 + 합계·담기 바
   // ==========================================
   Widget _buildOutfitCards() {
     final formatter = NumberFormat('#,###');
-    final categoryIcons = {
-      '상의': Icons.checkroom_outlined,
-      '하의': Icons.accessibility_new_outlined,
-      '아우터': Icons.layers_outlined,
-      '신발': Icons.directions_walk_outlined,
-      '악세서리': Icons.watch_outlined,
-    };
+    final total = _recommendedOutfit.fold<int>(0, (sum, p) => sum + p.price);
+    final anyPurchasable = _recommendedOutfit.any((p) => p.purchasable);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SizedBox(
-          height: 240,
+          height: 282,
           child: ListView.separated(
+            padding: const EdgeInsets.fromLTRB(22, 16, 22, 12),
             scrollDirection: Axis.horizontal,
             physics: const BouncingScrollPhysics(),
             itemCount: _recommendedOutfit.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 12),
-            itemBuilder: (_, i) {
-              final product = _recommendedOutfit[i];
-              final isWished = _wishlist.contains(product.id);
-              return GestureDetector(
-                onTap: () => _showProductDetail(product),
-                child: Container(
-                  width: 150,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.black12),
-                    color: Colors.white,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Stack(
-                        children: [
-                          ClipRRect(
-                            borderRadius: const BorderRadius.vertical(
-                              top: Radius.circular(12),
-                            ),
-                            child: Image.network(
-                              '$_baseUrl${product.imageUrl}',
-                              height: 140,
-                              width: double.infinity,
-                              fit: BoxFit.cover,
-                              cacheWidth: 300,
-                              cacheHeight: 300,
-                              errorBuilder: (_, _, _) => Container(
-                                height: 140,
-                                color: Colors.grey[100],
-                                child: const Center(
-                                  child: Icon(
-                                    Icons.image_not_supported_outlined,
-                                    color: Colors.grey,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          Positioned(
-                            top: 8,
-                            left: 8,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.7),
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    categoryIcons[product.category] ??
-                                        Icons.category_outlined,
-                                    color: Colors.white,
-                                    size: 11,
-                                  ),
-                                  const SizedBox(width: 3),
-                                  Text(
-                                    product.category,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          Positioned(
-                            top: 6,
-                            right: 6,
-                            child: GestureDetector(
-                              onTap: () {
-                                toggleWishlist(product);
-                                setState(() {});
-                              },
-                              child: Container(
-                                padding: const EdgeInsets.all(5),
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.9),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Icon(
-                                  isWished
-                                      ? Icons.favorite
-                                      : Icons.favorite_border,
-                                  color: isWished ? Colors.red : Colors.grey,
-                                  size: 16,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              product.brand,
-                              style: const TextStyle(
-                                fontSize: 10,
-                                color: Colors.grey,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              product.name,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              '${formatter.format(product.price)}원',
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
+            separatorBuilder: (_, _) => const SizedBox(width: 10),
+            itemBuilder: (_, i) => _buildOutfitCard(_recommendedOutfit[i], formatter),
           ),
         ),
-        const SizedBox(height: 12),
-        Builder(
-          builder: (_) {
-            final total = _recommendedOutfit.fold<int>(
-              0,
-              (sum, p) => sum + p.price,
-            );
-            return Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        '코디 전체 합계',
-                        style: TextStyle(fontSize: 12, color: Colors.grey),
-                      ),
-                      Text(
-                        '${formatter.format(total)}원',
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
-                  ),
+        Container(
+          margin: const EdgeInsets.fromLTRB(22, 6, 22, 0),
+          padding: const EdgeInsets.only(top: 13, bottom: 18),
+          decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line))),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('코디 전체', style: TextStyle(fontSize: 11, color: AppColors.muted)),
+                    Text(
+                      anyPurchasable ? '${formatter.format(total)}원' : '가격 정보 없음',
+                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 12),
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: Colors.black26),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                  ),
-                  onPressed: () => _fetchOutfitProducts(_temperature, _weatherStatus),
-                  icon: const Icon(
-                    Icons.refresh,
-                    size: 16,
-                    color: Colors.black87,
-                  ),
-                  label: const Text(
-                    '다른 코디',
-                    style: TextStyle(fontSize: 13, color: Colors.black87),
-                  ),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => _fetchOutfitProducts(_temperature, _weatherStatus),
+                style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12)),
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('다른 코디', style: TextStyle(fontSize: 12)),
+              ),
+              const SizedBox(width: 8),
+              ElevatedButton.icon(
+                onPressed: _addOutfitToCart,
+                style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(0, 40),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  textStyle: const TextStyle(fontFamily: 'NotoSansKR', fontSize: 12, fontWeight: FontWeight.w700),
                 ),
-                const SizedBox(width: 8),
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.black,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
-                    ),
-                  ),
-                  onPressed: () => _addOutfitToCart(),
-                  icon: const Icon(
-                    Icons.shopping_cart_outlined,
-                    size: 16,
-                    color: Colors.white,
-                  ),
-                  label: const Text(
-                    '전체 담기',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-            );
-          },
+                icon: const Icon(Icons.shopping_cart_outlined, size: 18),
+                label: const Text('전체 담기'),
+              ),
+            ],
+          ),
         ),
       ],
+    );
+  }
+
+  Widget _buildOutfitCard(Product product, NumberFormat formatter) {
+    final isWished = _wishlist.contains(product.id);
+    return SizedBox(
+      width: 160,
+      child: Material(
+        color: AppColors.paper,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(17),
+          side: const BorderSide(color: AppColors.line),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => _showProductDetail(product),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                height: 164,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    ProductImage(product.imageUrl, height: 164, cacheSize: 320),
+                    Positioned(top: 9, left: 9, child: PillTag(product.category)),
+                    Positioned(
+                      top: 8,
+                      right: 8,
+                      child: _HeartButton(
+                        selected: isWished,
+                        onTap: () {
+                          toggleWishlist(product);
+                          setState(() {});
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(11, 11, 11, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      product.brand.isEmpty ? '브랜드 미상' : product.brand,
+                      style: const TextStyle(fontSize: 10, color: AppColors.muted),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      product.name,
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 6),
+                    product.purchasable
+                        ? Text('${formatter.format(product.price)}원', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700))
+                        : const Text('가격 정보 없음', style: TextStyle(fontSize: 12, color: AppColors.subtle)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 스타일리스트 노트 (surface-warm 카드 + AI 마크)
+  Widget _buildStylistNote() {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(22, 20, 22, 0),
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(color: AppColors.surfaceWarm, borderRadius: BorderRadius.circular(AppRadius.lg)),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 35,
+            height: 35,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(color: AppColors.ink, borderRadius: BorderRadius.circular(11)),
+            child: const Text('AI', style: TextStyle(color: AppColors.accent, fontSize: 11, fontWeight: FontWeight.w800)),
+          ),
+          const SizedBox(width: 13),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(child: Text('스타일리스트 노트', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800))),
+                    Semantics(
+                      label: '다른 추천 보기',
+                      button: true,
+                      child: InkWell(
+                        onTap: _isLoading ? null : _getNewRecommendation,
+                        borderRadius: BorderRadius.circular(8),
+                        child: const Padding(
+                          padding: EdgeInsets.all(4),
+                          child: Icon(Icons.refresh_rounded, size: 18, color: AppColors.muted),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  _aiRecommendation,
+                  style: const TextStyle(fontSize: 12, height: 1.65, color: Color(0xFF56564F)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1844,697 +2642,526 @@ class _MainScreenState extends State<MainScreen> {
   // ==========================================
   Widget _buildWeatherScreen() {
     if (_isLoading) {
-      return const Center(
-        child: CircularProgressIndicator(color: Colors.black),
-      );
+      return const Center(child: CircularProgressIndicator());
     }
 
     return ListView(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.fromLTRB(22, 30, 22, 28),
       children: [
-        // 도시 검색 섹션
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        const PageHeader(eyebrow: '현재 위치 기준', title: '오늘의 날씨'),
+        _buildCitySearchForm(),
+        _buildCityShortcuts(),
+        _buildWeatherMain(),
+        _buildMetricGrid(),
+        if (_airQuality != null) _buildAirCard(),
+      ],
+    );
+  }
+
+  void _selectCity(String city) {
+    _saveCityToPreferences(city);
+    setState(() => _city = city);
+    fetchWeatherData();
+    showAppToast(context, '$city 날씨로 업데이트했어요');
+  }
+
+  /// 도시 검색창 (surface 배경 + 검색 아이콘 + ink 소형 버튼)
+  Widget _buildCitySearchForm() {
+    void submit() {
+      final city = _cityController.text.trim();
+      if (city.isEmpty) return;
+      _cityController.clear();
+      FocusScope.of(context).unfocus();
+      _selectCity(city);
+    }
+
+    return _SearchField(
+      controller: _cityController,
+      hint: '도시 또는 지역 검색 (예: Seoul)',
+      onSubmit: submit,
+    );
+  }
+
+  /// 즐겨찾기(★) + 최근 검색 도시 칩. 길게 누르면 즐겨찾기 토글
+  Widget _buildCityShortcuts() {
+    final cities = [
+      ..._favoriteCities,
+      ..._recentCities.where((c) => !_favoriteCities.contains(c)),
+    ];
+    if (cities.isEmpty) return const SizedBox(height: 4);
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
           children: [
-            const Text(
-              '도시 검색',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 12),
-            // 도시 입력 필드
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _cityController,
-                    decoration: InputDecoration(
-                      hintText: '도시명 입력 (예: Seoul)',
-                      hintStyle:
-                          const TextStyle(color: Colors.grey, fontSize: 14),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 12,
+            const Text('최근 검색', style: TextStyle(fontSize: 11, color: AppColors.muted)),
+            const SizedBox(width: 9),
+            for (final city in cities.take(8))
+              Padding(
+                padding: const EdgeInsets.only(right: 7),
+                child: Material(
+                  color: AppColors.surface,
+                  shape: const StadiumBorder(),
+                  child: InkWell(
+                    customBorder: const StadiumBorder(),
+                    onTap: () => _selectCity(city),
+                    onLongPress: () {
+                      final wasFavorite = _favoriteCities.contains(city);
+                      _toggleFavoriteCity(city);
+                      showAppToast(context, wasFavorite ? '$city 즐겨찾기를 해제했어요' : '$city 을(를) 즐겨찾기했어요',
+                          icon: Icons.star_rounded);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_favoriteCities.contains(city)) ...[
+                            const Icon(Icons.star_rounded, size: 13, color: AppColors.accentStrong),
+                            const SizedBox(width: 3),
+                          ],
+                          Text(city, style: const TextStyle(fontSize: 11)),
+                        ],
                       ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                ElevatedButton(
-                  onPressed: () {
-                    final city = _cityController.text.trim();
-                    if (city.isNotEmpty) {
-                      _saveCityToPreferences(city);
-                      setState(() => _city = city);
-                      fetchWeatherData();
-                      _cityController.clear();
-                    }
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.black,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 12,
-                    ),
-                  ),
-                  child: const Text('검색'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            // 즐겨찾기 도시
-            if (_favoriteCities.isNotEmpty) ...[
-              const Text(
-                '즐겨찾기',
-                style: TextStyle(fontSize: 12, color: Colors.grey),
               ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                children: _favoriteCities
-                    .map((city) => GestureDetector(
-                          onLongPress: () =>
-                              _toggleFavoriteCity(city),
-                          onTap: () {
-                            _saveCityToPreferences(city);
-                            setState(() => _city = city);
-                            fetchWeatherData();
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.black,
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(
-                                  Icons.star,
-                                  color: Colors.white,
-                                  size: 14,
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  city,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ))
-                    .toList(),
+            if (_recentCities.isNotEmpty)
+              TextButton(
+                onPressed: () => setState(() => _recentCities.clear()),
+                style: TextButton.styleFrom(minimumSize: const Size(0, 30), padding: const EdgeInsets.symmetric(horizontal: 6)),
+                child: const Text('지우기', style: TextStyle(fontSize: 11)),
               ),
-              const SizedBox(height: 12),
-            ],
-            // 최근 검색 도시
-            if (_recentCities.isNotEmpty) ...[
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    '최근 검색',
-                    style: TextStyle(fontSize: 12, color: Colors.grey),
-                  ),
-                  GestureDetector(
-                    onTap: () => setState(() => _recentCities.clear()),
-                    child: const Text(
-                      '전체삭제',
-                      style: TextStyle(fontSize: 11, color: Colors.grey),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                children: _recentCities
-                    .map((city) => GestureDetector(
-                          onTap: () {
-                            _saveCityToPreferences(city);
-                            setState(() => _city = city);
-                            fetchWeatherData();
-                          },
-                          onLongPress: () =>
-                              _toggleFavoriteCity(city),
-                          child: Chip(
-                            label: Text(city),
-                            onDeleted: () =>
-                                setState(() => _recentCities.remove(city)),
-                          ),
-                        ))
-                    .toList(),
-              ),
-            ],
           ],
         ),
-        const Divider(height: 40, color: Colors.black12),
+      ),
+    );
+  }
 
-        const Text(
-          "날씨",
-          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-        ),
-        Text(
-          _city,
-          style: const TextStyle(color: Colors.grey, fontSize: 14),
-        ), // ⭐️ 진짜 도시명
-        const SizedBox(height: 30),
-
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  "${_temperature.toInt()}°",
-                  style: const TextStyle(
-                    fontSize: 70,
-                    fontWeight: FontWeight.w300,
-                    height: 1.0,
-                  ),
-                ), // ⭐️ 진짜 온도
-                Text(
-                  _weatherStatus,
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ), // ⭐️ 진짜 날씨 상태
-                const Text(
-                  "체감 29°",
-                  style: TextStyle(color: Colors.grey, fontSize: 14),
-                ), // (체감온도는 추후 구현 가능)
-              ],
-            ),
-            const Icon(Icons.wb_sunny_outlined, size: 80),
-          ],
-        ),
-        const SizedBox(height: 40),
-
-        GridView.count(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          crossAxisCount: 2,
-          childAspectRatio: 2.5,
-          children: [
-            _weatherDetailItem(
-              Icons.water_drop_outlined,
-              "습도",
-              "${_humidity.toInt()}%",
-            ), // ⭐️ 진짜 습도!
-            _weatherDetailItem(
-              Icons.air,
-              "풍속",
-              "${_windSpeed.toInt()} m/s",
-            ), // ⭐️ 진짜 풍속!
-            _weatherDetailItem(Icons.visibility_outlined, "가시거리", "10 km"),
-            _weatherDetailItem(Icons.speed, "기압", "1013 hPa"),
-          ],
-        ),
-
-        const Divider(height: 40, color: Colors.black12),
-
-        const Text(
-          "대기질",
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(height: 15),
-        Container(
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            color: Colors.grey[100],
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+  /// 기온 요약 블록 (위치 · 큰 기온 · 상태 · 한 줄 조언)
+  Widget _buildWeatherMain() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(2, 31, 2, 24),
+      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line))),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              const Text(
-                "통합 대기질 지수",
-                style: TextStyle(color: Colors.grey, fontSize: 13),
-              ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    "42",
-                    style: TextStyle(fontSize: 32, fontWeight: FontWeight.w300),
+              const Icon(Icons.place_outlined, size: 18),
+              const SizedBox(width: 6),
+              Expanded(child: Text(_city, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700))),
+              Semantics(
+                button: true,
+                label: '날씨 새로고침',
+                child: InkWell(
+                  onTap: fetchWeatherData,
+                  borderRadius: BorderRadius.circular(8),
+                  child: const Padding(
+                    padding: EdgeInsets.all(4),
+                    child: Row(
+                      children: [
+                        Text('새로고침', style: TextStyle(fontSize: 10, color: AppColors.muted)),
+                        SizedBox(width: 3),
+                        Icon(Icons.refresh_rounded, size: 14, color: AppColors.muted),
+                      ],
+                    ),
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${_temperature.round()}°',
+                      style: const TextStyle(fontSize: 72, fontWeight: FontWeight.w700, height: 1, letterSpacing: -5),
                     ),
-                    decoration: BoxDecoration(
-                      color: Colors.green,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: const Text(
-                      "좋음",
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
+                    if (_feelsLike != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text('체감 ${_feelsLike!.round()}°', style: const TextStyle(fontSize: 12, color: AppColors.muted)),
                       ),
+                  ],
+                ),
+              ),
+              Icon(_weatherIcon(_weatherStatus), size: 86, color: AppColors.accentStrong),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(_weatherStatus, style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 7),
+          Text(_weatherAdvice(), style: const TextStyle(fontSize: 12, height: 1.6, color: AppColors.muted)),
+        ],
+      ),
+    );
+  }
+
+  /// 기온·강수·바람으로 만든 한 줄 옷차림 조언
+  String _weatherAdvice() {
+    final t = _feelsLike ?? _temperature;
+    final rain = _weatherStatus.contains('비') || _weatherStatus.contains('소나기');
+    final snow = _weatherStatus.contains('눈');
+    final base = t >= 28
+        ? '무더워요. 통기성 좋은 반팔과 얇은 하의를 추천해요.'
+        : t >= 23
+            ? '따뜻해요. 반팔이나 얇은 셔츠면 충분해요.'
+            : t >= 17
+                ? '선선해요. 얇은 겉옷을 하나 챙기세요.'
+                : t >= 10
+                    ? '쌀쌀해요. 니트나 재킷을 걸치세요.'
+                    : t >= 4
+                        ? '추워요. 코트와 따뜻한 이너를 입으세요.'
+                        : '매우 추워요. 패딩과 목도리로 체온을 지키세요.';
+    if (rain) return '$base 우산도 꼭 챙기세요.';
+    if (snow) return '$base 미끄럽지 않은 신발을 신으세요.';
+    if (_windSpeed >= 7) return '$base 바람이 강하니 바람막이가 좋아요.';
+    return base;
+  }
+
+  /// 2×2 지표 카드 (습도 · 풍속 · 가시거리 · 기압)
+  Widget _buildMetricGrid() {
+    final metrics = <(IconData, String, String)>[
+      (Icons.water_drop_outlined, '습도', '${_humidity.round()}%'),
+      (Icons.air_rounded, '풍속', '${_windSpeed.toStringAsFixed(1)} m/s'),
+      (Icons.visibility_outlined, '가시거리', _visibilityM == null ? '-' : '${(_visibilityM! / 1000).toStringAsFixed(_visibilityM! >= 10000 ? 0 : 1)} km'),
+      (Icons.speed_rounded, '기압', _pressure == null ? '-' : '$_pressure hPa'),
+    ];
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 23),
+      child: GridView.count(
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        crossAxisCount: 2,
+        mainAxisSpacing: 12,
+        crossAxisSpacing: 12,
+        childAspectRatio: 2.3,
+        children: [
+          for (final (icon, label, value) in metrics)
+            Container(
+              padding: const EdgeInsets.all(15),
+              decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(15)),
+              child: Row(
+                children: [
+                  Icon(icon, size: 22),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(label, style: const TextStyle(fontSize: 10, color: AppColors.muted)),
+                        const SizedBox(height: 2),
+                        Text(value, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700), maxLines: 1),
+                      ],
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
-              const Text(
-                "대기질이 양호합니다. 외출하기 좋은 날씨예요.",
-                style: TextStyle(color: Colors.grey, fontSize: 13),
-              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 대기질 카드 (OpenWeatherMap AQI 1~5 등급)
+  Widget _buildAirCard() {
+    final aqi = (_airQuality!['aqi'] as num).toInt().clamp(1, 5);
+    const grades = ['좋음', '양호', '보통', '나쁨', '매우 나쁨'];
+    const messages = [
+      '야외 활동하기 좋은 공기예요.',
+      '대체로 깨끗한 공기예요.',
+      '민감하다면 장시간 야외 활동은 줄이세요.',
+      '외출 시 마스크를 챙기세요.',
+      '가급적 실내에 머무르세요.',
+    ];
+    final pm25 = _airQuality!['pm2_5'] as num?;
+    return Container(
+      padding: const EdgeInsets.all(19),
+      decoration: BoxDecoration(color: AppColors.ink, borderRadius: BorderRadius.circular(AppRadius.lg)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(child: Text('통합 대기질', style: TextStyle(fontSize: 11, color: AppColors.onInkMuted))),
+              if (pm25 != null)
+                Text('PM2.5 ', style: const TextStyle(fontSize: 11, color: AppColors.onInkMuted)),
+              if (pm25 != null)
+                Text(pm25.round().toString(), style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700, color: AppColors.paper)),
+              const SizedBox(width: 8),
+              PillTag(grades[aqi - 1], background: aqi <= 2 ? AppColors.accent : const Color(0xFFF7C97E), foreground: AppColors.ink),
             ],
           ),
-        ),
-      ],
+          const SizedBox(height: 15),
+          Row(
+            children: [
+              for (var i = 1; i <= 5; i++) ...[
+                Expanded(
+                  child: Container(
+                    height: 5,
+                    decoration: BoxDecoration(
+                      color: i <= aqi ? AppColors.accent : const Color(0xFF44443E),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                ),
+                if (i < 5) const SizedBox(width: 4),
+              ],
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(messages[aqi - 1], style: const TextStyle(fontSize: 11, color: AppColors.onInkMuted)),
+        ],
+      ),
     );
   }
-
-  Widget _weatherDetailItem(IconData icon, String title, String value) {
-    return Row(
-      children: [
-        Icon(icon, color: Colors.grey, size: 24),
-        const SizedBox(width: 10),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Text(
-              title,
-              style: const TextStyle(color: Colors.grey, fontSize: 12),
-            ),
-            Text(
-              value,
-              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
-            ),
-          ],
-        ),
-      ],
-    );
+  // ==========================================
+  // 🔍 [탭 2] 상품 검색
+  // ==========================================
+  void _submitSearch([String? query]) {
+    final q = (query ?? _searchController.text).trim();
+    if (q.isEmpty) return;
+    if (query != null) _searchController.text = q;
+    FocusScope.of(context).unfocus();
+    searchProducts(q, 1);
+    setState(() {
+      _recentSearches.remove(q);
+      _recentSearches.insert(0, q);
+      if (_recentSearches.length > 10) _recentSearches.removeLast();
+    });
   }
-
-  // --- 나머지 탭 (검색, 장바구니, 마이) 화면은 기존 도면 UI 유지 (데이터 연동 안 함) ---
 
   Widget _buildSearchScreen() {
-    // 검색 결과가 있으면 필터링, 없으면 빈 리스트
-    final displayProducts = _searchResults.where((p) {
-      final matchCategory =
-          _selectedCategory == '전체' || p.category == _selectedCategory;
-      return matchCategory;
-    }).toList();
+    final displayProducts = _searchResults
+        .where((p) => _selectedCategory == '전체' || p.category == _selectedCategory)
+        .toList();
+    final keywords = _recentSearches.isNotEmpty ? _recentSearches.take(6).toList() : const ['린넨 셔츠', '와이드 팬츠', '샌들'];
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(22, 30, 22, 28),
       children: [
-        // 상품 검색 섹션
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                '상품 검색',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _searchController,
-                      decoration: InputDecoration(
-                        hintText: '상품명 또는 브랜드를 검색해보세요',
-                        hintStyle: const TextStyle(color: Colors.grey, fontSize: 14),
-                        prefixIcon: const Icon(Icons.search, color: Colors.grey),
-                        suffixIcon: _searchQuery.isNotEmpty
-                            ? IconButton(
-                                icon: const Icon(Icons.close, color: Colors.grey),
-                                onPressed: () {
-                                  _searchController.clear();
-                                  setState(() {
-                                    _searchQuery = '';
-                                    _searchResults = [];
-                                  });
-                                },
-                              )
-                            : null,
-                        filled: true,
-                        fillColor: Colors.grey[100],
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          borderSide: BorderSide.none,
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
-                      onChanged: (v) => setState(() => _searchQuery = v),
-                      onSubmitted: (v) {
-                        if (v.trim().isNotEmpty) {
-                          searchProducts(v.trim(), 1);
-                          setState(() {
-                            _recentSearches.remove(v.trim());
-                            _recentSearches.insert(0, v.trim());
-                            if (_recentSearches.length > 10) {
-                              _recentSearches.removeLast();
-                            }
-                          });
-                        }
-                      },
+        const PageHeader(eyebrow: '원하는 스타일을 빠르게', title: '상품 검색'),
+        _SearchField(
+          controller: _searchController,
+          hint: '상품명 또는 브랜드를 검색하세요',
+          large: true,
+          onSubmit: _submitSearch,
+          onCleared: () => setState(() {
+            _searchResults = [];
+            _correctedFrom = '';
+          }),
+        ),
+        // 서버(네이버 오타변환 API)가 검색어를 교정했을 때 안내
+        if (_correctedFrom.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Row(
+              children: [
+                const Icon(Icons.auto_fix_high_rounded, size: 15, color: AppColors.accentStrong),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text.rich(
+                    TextSpan(
+                      style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                      children: [
+                        TextSpan(text: "'$_lastQuery'", style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.ink)),
+                        const TextSpan(text: ' (으)로 검색했어요. '),
+                        TextSpan(text: "'$_correctedFrom'", style: const TextStyle(decoration: TextDecoration.lineThrough)),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  ElevatedButton(
-                    onPressed: _searchQuery.isEmpty
-                        ? null
-                        : () {
-                            searchProducts(_searchQuery, 1);
-                            setState(() {
-                              _recentSearches.remove(_searchQuery);
-                              _recentSearches.insert(0, _searchQuery);
-                              if (_recentSearches.length > 10) {
-                                _recentSearches.removeLast();
-                              }
-                            });
-                          },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.black,
-                      foregroundColor: Colors.white,
-                      disabledBackgroundColor: Colors.grey[300],
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
-                      ),
-                    ),
-                    child: const Text('검색'),
-                  ),
-                ],
-              ),
-              // 서버(네이버 오타변환 API)가 검색어를 교정했을 때 안내
-              if (_correctedFrom.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Row(
+                ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 14),
+        _buildCategoryChips(),
+        if (_isSearching)
+          const Padding(padding: EdgeInsets.symmetric(vertical: 80), child: Center(child: CircularProgressIndicator()))
+        else if (_searchResults.isEmpty)
+          EmptyState(
+            icon: Icons.search_rounded,
+            title: '무엇을 찾고 계세요?',
+            message: '브랜드, 상품명으로 검색하거나\n카테고리에서 둘러보세요.',
+            child: Column(
+              children: [
+                Text(_recentSearches.isNotEmpty ? '최근 검색어' : '인기 검색어',
+                    style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.muted)),
+                const SizedBox(height: 6),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 6,
+                  runSpacing: 6,
                   children: [
-                    Icon(Icons.auto_fix_high,
-                        size: 15, color: Colors.grey.shade600),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text.rich(
-                        TextSpan(
-                          style: TextStyle(
-                              fontSize: 13, color: Colors.grey.shade700),
-                          children: [
-                            TextSpan(
-                              text: "'$_lastQuery'",
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                            const TextSpan(text: ' (으)로 검색했습니다. '),
-                            TextSpan(
-                              text: "'$_correctedFrom'",
-                              style: const TextStyle(
-                                  decoration: TextDecoration.lineThrough),
-                            ),
-                          ],
+                    for (final k in keywords)
+                      OutlinedButton(
+                        onPressed: () => _submitSearch(k),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 30),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          shape: const StadiumBorder(),
+                          textStyle: const TextStyle(fontFamily: 'NotoSansKR', fontSize: 11),
                         ),
+                        child: Text(k),
                       ),
-                    ),
                   ],
                 ),
               ],
-            ],
+            ),
+          )
+        else ...[
+          Padding(
+            padding: const EdgeInsets.only(top: 25, bottom: 6),
+            child: Row(
+              children: [
+                Text('검색 결과', style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(width: 8),
+                Text('${displayProducts.length}개',
+                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.success)),
+              ],
+            ),
           ),
-        ),
+          if (displayProducts.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 36),
+              child: Center(child: Text('선택한 카테고리에 상품이 없어요', style: TextStyle(color: AppColors.muted))),
+            ),
+          for (final p in displayProducts) _buildProductCard(p),
+          if (_currentPage * 20 < _totalCount)
+            Padding(
+              padding: const EdgeInsets.only(top: 16),
+              child: OutlinedButton(
+                onPressed: () => searchProducts(_lastQuery, _currentPage + 1),
+                style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(46)),
+                child: const Text('결과 더보기'),
+              ),
+            ),
+        ],
+        _buildNearbyStoresSection(),
+      ],
+    );
+  }
 
-        // 카테고리 칩
-        SizedBox(
-          height: 44,
-          child: ListView.separated(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            scrollDirection: Axis.horizontal,
-            itemCount: _categories.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (_, i) {
-              final cat = _categories[i];
-              final selected = _selectedCategory == cat;
-              return GestureDetector(
+  Widget _buildCategoryChips() {
+    return SizedBox(
+      height: 36,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: _categories.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 7),
+        itemBuilder: (_, i) {
+          final cat = _categories[i];
+          final selected = _selectedCategory == cat;
+          return Semantics(
+            selected: selected,
+            button: true,
+            child: Material(
+              color: selected ? AppColors.ink : AppColors.surface,
+              shape: const StadiumBorder(),
+              child: InkWell(
+                customBorder: const StadiumBorder(),
                 onTap: () => setState(() => _selectedCategory = cat),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: selected ? Colors.black : Colors.grey[100],
-                    borderRadius: BorderRadius.circular(20),
-                  ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 9),
                   child: Text(
                     cat,
                     style: TextStyle(
-                      color: selected ? Colors.white : Colors.black87,
-                      fontSize: 13,
-                      fontWeight: selected
-                          ? FontWeight.w600
-                          : FontWeight.normal,
+                      fontSize: 12,
+                      color: selected ? AppColors.paper : AppColors.muted,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
                     ),
                   ),
                 ),
-              );
-            },
-          ),
-        ),
-
-        // 최근 검색어 (검색 결과가 없을 때만)
-        if (_searchResults.isEmpty && _recentSearches.isNotEmpty) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  '최근 검색어',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-                ),
-                GestureDetector(
-                  onTap: () => setState(() => _recentSearches.clear()),
-                  child: Text(
-                    '전체삭제',
-                    style: TextStyle(fontSize: 12, color: Colors.grey[400]),
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              children: _recentSearches.map((tag) {
-                return GestureDetector(
-                  onTap: () {
-                    _searchController.text = tag;
-                    searchProducts(tag, 1);
-                    setState(() {
-                      _recentSearches.remove(tag);
-                      _recentSearches.insert(0, tag);
-                    });
-                  },
-                  child: Chip(
-                    label: Text(tag, style: const TextStyle(fontSize: 13)),
-                    deleteIcon: const Icon(Icons.close, size: 14),
-                    onDeleted: () =>
-                        setState(() => _recentSearches.remove(tag)),
-                    backgroundColor: Colors.grey[100],
-                    side: BorderSide.none,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                  ),
-                );
-              }).toList(),
-            ),
-          ),
-          const SizedBox(height: 8),
-        ],
-
-        const SizedBox(height: 8),
-
-        // 상품 그리드 + 로딩 상태
-        if (_isSearching)
-          Expanded(
-            child: Center(
-              child: CircularProgressIndicator(color: Colors.grey[600]),
-            ),
-          )
-        else if (displayProducts.isEmpty)
-          // 결과가 없어도 근처 매장은 보여줘야 하므로 스크롤 가능한 영역으로 둔다
-          Expanded(
-            child: ListView(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 36),
-                  child: Center(
-                    child: Text(
-                      _searchResults.isEmpty
-                          ? '검색 결과를 나타낼 상품이 없습니다'
-                          : '선택한 카테고리에 상품이 없습니다',
-                      style: const TextStyle(color: Colors.grey),
-                    ),
-                  ),
-                ),
-                _buildNearbyStoresSection(),
-              ],
-            ),
-          )
-        else
-          Expanded(
-            child: ListView(
-              children: [
-                GridView.builder(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
-                    childAspectRatio: 0.62,
-                    crossAxisSpacing: 12,
-                    mainAxisSpacing: 16,
-                  ),
-                  itemCount: displayProducts.length,
-                  itemBuilder: (_, i) => _buildProductCard(displayProducts[i]),
-                ),
-                // 페이지네이션 버튼
-                if (_currentPage * 20 < _totalCount) ...[
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                    child: ElevatedButton(
-                      onPressed: () {
-                        searchProducts(_lastQuery, _currentPage + 1);
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.black,
-                        foregroundColor: Colors.white,
-                      ),
-                      child: const Text('더보기'),
-                    ),
-                  ),
-                ],
-                _buildNearbyStoresSection(),
-              ],
-            ),
-          ),
-      ],
+          );
+        },
+      ),
     );
   }
 
+  /// 검색 결과 한 줄: 82px 썸네일 · 정보 · 원형 찜 버튼
   Widget _buildProductCard(Product product) {
     final formatter = NumberFormat('#,###');
     final isWishlisted = _wishlist.contains(product.id);
-    // product.imageUrl은 이미 백엔드에서 /product-image?url=... 형태로 변환됨
-    final imageUrl = '$_baseUrl${product.imageUrl}';
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          child: Stack(
-            children: [
-              GestureDetector(
-                onTap: () => _showProductDetail(product),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Image.network(
-                    imageUrl,
-                    fit: BoxFit.cover,
-                    width: double.infinity,
-                    cacheWidth: 400,
-                    cacheHeight: 600,
-                    errorBuilder: (_, _, _) => Container(
-                      color: Colors.grey[100],
-                      child: const Center(
-                        child: Icon(
-                          Icons.image_not_supported_outlined,
-                          color: Colors.grey,
+    return InkWell(
+      onTap: () => _showProductDetail(product),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line))),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(13),
+              child: ProductImage(product.imageUrl, width: 82, height: 82, cacheSize: 200),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    [if (product.category != '전체') product.category, if (product.brand.isNotEmpty) product.brand].join(' · '),
+                    style: const TextStyle(fontSize: 10, color: AppColors.muted),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 3),
+                  Text(product.name,
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis),
+                  const SizedBox(height: 7),
+                  // 이미지 검색으로 가져온 코디는 가격이 없으므로 가격 대신 안내를 보여준다
+                  product.purchasable
+                      ? Text('${formatter.format(product.price)}원', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700))
+                      : const Row(
+                          children: [
+                            Icon(Icons.collections_outlined, size: 13, color: AppColors.subtle),
+                            SizedBox(width: 4),
+                            Text('코디 참고', style: TextStyle(fontSize: 12, color: AppColors.muted)),
+                          ],
                         ),
-                      ),
-                    ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Semantics(
+              button: true,
+              label: isWishlisted ? '찜 해제' : '찜하기',
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: () {
+                  toggleWishlist(product);
+                  setState(() {});
+                },
+                child: Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: AppColors.line)),
+                  child: Icon(
+                    isWishlisted ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                    size: 20,
+                    color: isWishlisted ? AppColors.success : AppColors.ink,
                   ),
                 ),
               ),
-              Positioned(
-                top: 8,
-                right: 8,
-                child: GestureDetector(
-                  onTap: () => toggleWishlist(product),
-                  child: Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withOpacity(0.1),
-                          blurRadius: 4,
-                        ),
-                      ],
-                    ),
-                    child: Icon(
-                      isWishlisted ? Icons.favorite : Icons.favorite_outline,
-                      color: isWishlisted ? Colors.red : Colors.grey,
-                      size: 18,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
-        const SizedBox(height: 8),
-        Text(
-          product.brand,
-          style: const TextStyle(fontSize: 11, color: Colors.grey),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          product.name,
-          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        const SizedBox(height: 2),
-        // 이미지 검색으로 가져온 코디는 가격이 없으므로 가격 대신 안내를 보여준다
-        if (product.purchasable)
-          Text(
-            '${formatter.format(product.price)}원',
-            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
-          )
-        else
-          Row(
-            children: [
-              Icon(Icons.collections_outlined,
-                  size: 13, color: Colors.grey.shade500),
-              const SizedBox(width: 4),
-              Text(
-                '코디 참고',
-                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-              ),
-            ],
-          ),
-      ],
+      ),
     );
   }
 
-  /// 근처 의류 매장 섹션. 네이버 쇼핑 검색 API 종료로 온라인 구매를 지원할 수
-  /// 없게 되어, 대신 오프라인 매장을 안내한다.
+  /// 근처 의류 매장 섹션 (네이버 지역 검색). 온라인 구매가 어려운 대신 오프라인 매장을 안내한다.
   Widget _buildNearbyStoresSection() {
     if (_isLoadingStores) {
       return const Padding(
@@ -2544,110 +3171,64 @@ class _MainScreenState extends State<MainScreen> {
     }
     if (_nearbyStores.isEmpty) return const SizedBox.shrink();
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-          child: Row(
-            children: [
-              const Icon(Icons.storefront_outlined, size: 18),
-              const SizedBox(width: 8),
-              Text(
-                '$_city 근처 의류 매장',
-                style: const TextStyle(
-                    fontSize: 16, fontWeight: FontWeight.w600),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 4),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-          child: Text(
-            '가까운 순으로 보여드려요',
-            style: TextStyle(fontSize: 12.5, color: Colors.grey.shade600),
-          ),
-        ),
-        ListView.separated(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          itemCount: _nearbyStores.length,
-          separatorBuilder: (_, _) => const SizedBox(height: 8),
-          itemBuilder: (_, i) {
-            final store = _nearbyStores[i];
-            return Container(
-              padding: const EdgeInsets.all(14),
+    return Padding(
+      padding: const EdgeInsets.only(top: 30),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SectionHeading(title: '$_city 근처 매장', subtitle: '가까운 순으로 보여드려요'),
+          const SizedBox(height: 12),
+          for (final store in _nearbyStores)
+            Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.all(15),
               decoration: BoxDecoration(
-                color: Colors.grey.shade50,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.grey.shade200),
+                color: AppColors.paper,
+                borderRadius: BorderRadius.circular(15),
+                border: Border.all(color: AppColors.line),
               ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(11)),
+                    child: const Icon(Icons.storefront_outlined, size: 19),
+                  ),
+                  const SizedBox(width: 11),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          store.name,
-                          style: const TextStyle(
-                              fontSize: 14.5, fontWeight: FontWeight.w600),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          store.category,
-                          style: TextStyle(
-                              fontSize: 12, color: Colors.grey.shade600),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                        Text(store.name,
+                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis),
+                        const SizedBox(height: 2),
+                        Text(store.category,
+                            style: const TextStyle(fontSize: 10, color: AppColors.muted),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis),
                         const SizedBox(height: 5),
-                        Text(
-                          store.address,
-                          style: TextStyle(
-                              fontSize: 12.5, color: Colors.grey.shade800),
-                          maxLines: 2,
-                        ),
-                        if (store.telephone.isNotEmpty) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            store.telephone,
-                            style: TextStyle(
-                                fontSize: 12, color: Colors.grey.shade600),
+                        Text(store.address, style: const TextStyle(fontSize: 11, color: AppColors.muted), maxLines: 2),
+                        if (store.telephone.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Text(store.telephone, style: const TextStyle(fontSize: 11, color: AppColors.muted)),
                           ),
-                        ],
                       ],
                     ),
                   ),
                   if (store.distanceKm != null) ...[
                     const SizedBox(width: 10),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 9, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: Colors.black,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Text(
-                        '${store.distanceKm!.toStringAsFixed(1)}km',
-                        style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600),
-                      ),
-                    ),
+                    PillTag('${store.distanceKm!.toStringAsFixed(1)}km', background: AppColors.accent, foreground: AppColors.ink),
                   ],
                 ],
               ),
-            );
-          },
-        ),
-      ],
+            ),
+        ],
+      ),
     );
   }
 
@@ -2659,12 +3240,9 @@ class _MainScreenState extends State<MainScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
       builder: (sheetContext) => StatefulBuilder(
         builder: (_, setSheetState) => DraggableScrollableSheet(
-          initialChildSize: 0.75,
+          initialChildSize: 0.78,
           minChildSize: 0.5,
           maxChildSize: 0.95,
           expand: false,
@@ -2674,185 +3252,108 @@ class _MainScreenState extends State<MainScreen> {
                 margin: const EdgeInsets.only(top: 12),
                 width: 40,
                 height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.grey[300],
-                  borderRadius: BorderRadius.circular(2),
-                ),
+                decoration: BoxDecoration(color: AppColors.line, borderRadius: BorderRadius.circular(2)),
               ),
               Expanded(
                 child: ListView(
                   controller: controller,
-                  padding: const EdgeInsets.all(20),
+                  padding: const EdgeInsets.fromLTRB(22, 18, 22, 28),
                   children: [
                     ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: Image.network(
-                        '$_baseUrl${product.imageUrl}',
-                        height: 280,
-                        width: double.infinity,
-                        fit: BoxFit.cover,
-                        cacheWidth: 600,
-                        cacheHeight: 600,
-                        errorBuilder: (_, _, _) => Container(
-                          height: 280,
-                          color: Colors.grey[100],
-                          child: const Center(
-                            child: Icon(
-                              Icons.image_not_supported_outlined,
-                              size: 48,
-                              color: Colors.grey,
-                            ),
-                          ),
+                      borderRadius: BorderRadius.circular(19),
+                      child: ProductImage(product.imageUrl.replaceFirst('w=500', 'w=900'), height: 300, cacheSize: 800),
+                    ),
+                    const SizedBox(height: 18),
+                    Row(
+                      children: [
+                        PillTag(product.category),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(product.brand.isEmpty ? '브랜드 미상' : product.brand,
+                              style: const TextStyle(color: AppColors.muted, fontSize: 12),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis),
                         ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      product.brand,
-                      style: const TextStyle(color: Colors.grey, fontSize: 13),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      product.name,
-                      style: const TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                      ),
+                      ],
                     ),
                     const SizedBox(height: 8),
+                    Text(product.name, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700, letterSpacing: -0.5, height: 1.4)),
+                    const SizedBox(height: 10),
                     if (product.purchasable)
-                      Text(
-                        '${formatter.format(product.price)}원',
-                        style: const TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      )
+                      Text('${formatter.format(product.price)}원', style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w700))
                     else
                       Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: Colors.grey.shade100,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Row(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(color: AppColors.surfaceWarm, borderRadius: BorderRadius.circular(AppRadius.md)),
+                        child: const Row(
                           children: [
-                            Icon(Icons.info_outline,
-                                size: 16, color: Colors.grey.shade600),
-                            const SizedBox(width: 8),
+                            Icon(Icons.info_outline_rounded, size: 16, color: AppColors.muted),
+                            SizedBox(width: 8),
                             Expanded(
-                              child: Text(
-                                '코디 참고용 이미지입니다. 가격·구매는 지원되지 않습니다.',
-                                style: TextStyle(
-                                    fontSize: 12.5,
-                                    color: Colors.grey.shade700),
-                              ),
+                              child: Text('코디 참고용 이미지예요. 가격·구매는 지원되지 않아요.',
+                                  style: TextStyle(fontSize: 12, color: AppColors.muted)),
                             ),
                           ],
                         ),
                       ),
-                    const SizedBox(height: 24),
-                    if (product.purchasable)
-                      const Text(
-                        '사이즈',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
                     // 가격이 없는 코디 참고 이미지는 사이즈 선택·담기를 제공하지 않는다
                     if (product.purchasable) ...[
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: product.sizes.map((size) {
-                        final selected = selectedSize == size;
-                        return GestureDetector(
-                          onTap: () => setSheetState(() => selectedSize = size),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 10,
+                      const SizedBox(height: 24),
+                      const Text('사이즈', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: product.sizes.map((size) {
+                          final selected = selectedSize == size;
+                          return ChoiceChip(
+                            label: Text(size),
+                            selected: selected,
+                            showCheckmark: false,
+                            onSelected: (_) => setSheetState(() => selectedSize = size),
+                            labelStyle: TextStyle(
+                              fontSize: 13,
+                              color: selected ? AppColors.paper : AppColors.ink,
+                              fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
                             ),
-                            decoration: BoxDecoration(
-                              color: selected ? Colors.black : Colors.white,
-                              border: Border.all(
-                                color: selected
-                                    ? Colors.black
-                                    : Colors.grey[300]!,
-                              ),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              size,
-                              style: TextStyle(
-                                color: selected ? Colors.white : Colors.black87,
-                                fontWeight: selected
-                                    ? FontWeight.bold
-                                    : FontWeight.normal,
-                              ),
-                            ),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 28),
+                      SizedBox(
+                        height: 57,
+                        child: ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
+                            textStyle: const TextStyle(fontFamily: 'NotoSansKR', fontSize: 15, fontWeight: FontWeight.w800),
                           ),
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 32),
-                    SizedBox(
-                      width: double.infinity,
-                      height: 52,
-                      child: ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.black,
-                          disabledBackgroundColor: Colors.grey[300],
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                        ),
-                        onPressed: selectedSize == null
-                            ? null
-                            : () {
-                                final existing = _cartItems.indexWhere(
-                                  (c) =>
-                                      c.product.id == product.id &&
-                                      c.size == selectedSize,
-                                );
-                                if (existing >= 0) {
-                                  setState(
-                                    () => _cartItems[existing].quantity++,
+                          onPressed: selectedSize == null
+                              ? null
+                              : () {
+                                  final existing = _cartItems.indexWhere(
+                                    (c) => c.product.id == product.id && c.size == selectedSize,
                                   );
-                                } else {
-                                  setState(
-                                    () => _cartItems.add(
-                                      CartItem(
-                                        product: product,
-                                        size: selectedSize!,
-                                      ),
-                                    ),
-                                  );
-                                }
-                                Navigator.pop(sheetContext);
-                                ScaffoldMessenger.of(mainContext).showSnackBar(
-                                  SnackBar(
-                                    content: const Text('장바구니에 담았습니다.'),
+                                  setState(() {
+                                    if (existing >= 0) {
+                                      _cartItems[existing].quantity++;
+                                    } else {
+                                      _cartItems.add(CartItem(product: product, size: selectedSize!));
+                                    }
+                                  });
+                                  Navigator.pop(sheetContext);
+                                  showAppToast(
+                                    mainContext,
+                                    '장바구니에 담았어요',
                                     action: SnackBarAction(
-                                      label: '장바구니 보기',
-                                      onPressed: () =>
-                                          setState(() => _selectedIndex = 3),
+                                      label: '보기',
+                                      onPressed: () => setState(() => _selectedIndex = 3),
                                     ),
-                                  ),
-                                );
-                              },
-                        child: Text(
-                          selectedSize == null ? '사이즈를 선택해주세요' : '장바구니 담기',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 16,
-                          ),
+                                  );
+                                },
+                          child: Text(selectedSize == null ? '사이즈를 선택해 주세요' : '장바구니 담기'),
                         ),
                       ),
-                    ),
                     ],
                   ],
                 ),
@@ -2863,243 +3364,194 @@ class _MainScreenState extends State<MainScreen> {
       ),
     );
   }
+  // ==========================================
+  // 🛒 [탭 3] 장바구니
+  // ==========================================
+  void _openCheckout() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => CartCheckoutScreen(
+          cartItems: _cartItems,
+          onPlaceOrder: ({required String payMethod, required String deliveryMethod}) {
+            _placeOrder(items: _cartItems, payMethod: payMethod, deliveryMethod: deliveryMethod);
+          },
+        ),
+      ),
+    );
+  }
+
+  /// 항목 삭제 + "실행 취소" 토스트 (시안의 undo-bar)
+  void _removeCartItem(CartItem item) {
+    final index = _cartItems.indexOf(item);
+    setState(() => _cartItems.remove(item));
+    showAppToast(
+      context,
+      '상품을 삭제했어요',
+      icon: Icons.delete_outline_rounded,
+      action: SnackBarAction(
+        label: '실행 취소',
+        onPressed: () => setState(() => _cartItems.insert(index.clamp(0, _cartItems.length), item)),
+      ),
+    );
+  }
+
+  void _clearCart() {
+    final backup = List<CartItem>.from(_cartItems);
+    setState(() => _cartItems.clear());
+    showAppToast(
+      context,
+      '장바구니를 비웠어요',
+      icon: Icons.delete_outline_rounded,
+      action: SnackBarAction(
+        label: '실행 취소',
+        onPressed: () => setState(() => _cartItems
+          ..clear()
+          ..addAll(backup)),
+      ),
+    );
+  }
 
   Widget _buildCartScreen() {
     final formatter = NumberFormat('#,###');
-    final subtotal = _cartItems.fold<int>(
-      0,
-      (sum, item) => sum + item.product.price * item.quantity,
-    );
+    final subtotal = _cartItems.fold<int>(0, (sum, item) => sum + item.product.price * item.quantity);
     final shipping = (subtotal == 0 || subtotal >= 50000) ? 0 : 3000;
     final total = subtotal + shipping;
 
-    return Column(
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 30, 20, 28),
       children: [
-        const Padding(
-          padding: EdgeInsets.all(20),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: Text(
-              '장바구니',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-            ),
-          ),
+        PageHeader(
+          eyebrow: '${_cartItems.length}개의 상품',
+          title: '장바구니',
+          trailing: _cartItems.isEmpty
+              ? null
+              : TextButton(
+                  onPressed: _clearCart,
+                  child: const Text('전체 삭제', style: TextStyle(fontSize: 11, decoration: TextDecoration.underline)),
+                ),
         ),
-        const Divider(height: 1, color: Colors.black12),
-
         if (_cartItems.isEmpty)
-          const Expanded(
-            child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.shopping_cart_outlined,
-                    size: 64,
-                    color: Colors.grey,
-                  ),
-                  SizedBox(height: 16),
-                  Text(
-                    '장바구니가 비어있습니다.',
-                    style: TextStyle(color: Colors.grey, fontSize: 16),
-                  ),
-                ],
-              ),
+          EmptyState(
+            icon: Icons.shopping_cart_outlined,
+            title: '장바구니가 비었어요',
+            message: '오늘의 날씨에 맞는 아이템을 담아보세요.',
+            child: FilledButton.icon(
+              onPressed: () => setState(() => _selectedIndex = 0),
+              icon: const Icon(Icons.checkroom_outlined, size: 18),
+              label: const Text('추천 코디 보러 가기'),
             ),
           )
         else
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.all(20),
-              children: [
-                ..._cartItems.map(
-                  (item) => Padding(
-                    padding: const EdgeInsets.only(bottom: 16),
-                    child: _cartItemCard(item),
-                  ),
-                ),
-                const SizedBox(height: 24),
-                const Divider(height: 1, color: Colors.black12),
-                const SizedBox(height: 16),
-                _priceRow('상품금액', '${formatter.format(subtotal)}원'),
-                const SizedBox(height: 12),
-                _priceRow(
-                  '배송비',
-                  shipping == 0 ? '무료' : '${formatter.format(shipping)}원',
-                ),
-                const SizedBox(height: 16),
-                const Divider(height: 1, color: Colors.black12),
-                const SizedBox(height: 16),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          for (final item in _cartItems)
+            Padding(padding: const EdgeInsets.only(bottom: 10), child: _cartItemCard(item, formatter)),
+        Container(
+          margin: const EdgeInsets.only(top: 14),
+          padding: const EdgeInsets.only(top: 19),
+          decoration: const BoxDecoration(border: Border(top: BorderSide(color: AppColors.line))),
+          child: Column(
+            children: [
+              _priceRow('상품 금액', '${formatter.format(subtotal)}원'),
+              _priceRow('배송비', shipping == 0 ? (subtotal == 0 ? '0원' : '무료') : '${formatter.format(shipping)}원'),
+              Container(
+                margin: const EdgeInsets.only(top: 11),
+                padding: const EdgeInsets.fromLTRB(1, 18, 1, 14),
+                decoration: const BoxDecoration(border: Border(top: BorderSide(color: AppColors.line))),
+                child: Row(
                   children: [
-                    const Text(
-                      '총 결제금액',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    Text(
-                      '${formatter.format(total)}원',
-                      style: const TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
+                    const Expanded(child: Text('총 결제금액', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700))),
+                    Text('${formatter.format(total)}원', style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w700)),
                   ],
                 ),
-                const SizedBox(height: 28),
-                SizedBox(
-                  width: double.infinity,
-                  height: 55,
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.black,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                    ),
-                    onPressed: _cartItems.isEmpty
-                        ? null
-                        : () => Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => CartCheckoutScreen(
-                                  cartItems: _cartItems,
-                                  onPlaceOrder: ({
-                                    required String payMethod,
-                                    required String deliveryMethod,
-                                  }) {
-                                    _placeOrder(
-                                      items: _cartItems,
-                                      payMethod: payMethod,
-                                      deliveryMethod: deliveryMethod,
-                                    );
-                                  },
-                                ),
-                              ),
-                            ),
-                    child: Text(
-                      _cartItems.isEmpty
-                          ? '장바구니가 비어있습니다'
-                          : '${formatter.format(total)}원 결제하기',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
+              ),
+              SizedBox(
+                width: double.infinity,
+                height: 57,
+                child: ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
+                    textStyle: const TextStyle(fontFamily: 'NotoSansKR', fontSize: 15, fontWeight: FontWeight.w800),
                   ),
+                  onPressed: _cartItems.isEmpty ? null : _openCheckout,
+                  child: Text(_cartItems.isEmpty ? '상품을 담아주세요' : '${formatter.format(total)}원 결제하기'),
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(height: 11),
+              const Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.check_rounded, size: 14, color: AppColors.muted),
+                  SizedBox(width: 5),
+                  Text('안전한 결제를 위해 주문 전 옵션을 다시 확인해 주세요.', style: TextStyle(fontSize: 10, color: AppColors.muted)),
+                ],
+              ),
+            ],
           ),
+        ),
       ],
     );
   }
 
-  Widget _cartItemCard(CartItem item) {
-    final formatter = NumberFormat('#,###');
+  Widget _cartItemCard(CartItem item, NumberFormat formatter) {
     return Container(
-      padding: const EdgeInsets.all(15),
+      padding: const EdgeInsets.all(13),
       decoration: BoxDecoration(
-        border: Border.all(color: Colors.black12),
-        borderRadius: BorderRadius.circular(8),
+        color: AppColors.paper,
+        border: Border.all(color: AppColors.line),
+        borderRadius: BorderRadius.circular(17),
+        boxShadow: kSoftShadow,
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: Image.network(
-              '$_baseUrl${item.product.imageUrl}',
-              width: 80,
-              height: 80,
-              fit: BoxFit.cover,
-              cacheWidth: 160,
-              cacheHeight: 160,
-              errorBuilder: (_, _, _) => Container(
-                width: 80,
-                height: 80,
-                color: Colors.grey[100],
-                child: const Icon(
-                  Icons.image_not_supported_outlined,
-                  color: Colors.grey,
-                ),
+            borderRadius: BorderRadius.circular(11),
+            child: ProductImage(item.product.imageUrl, width: 86, height: 100, cacheSize: 220),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: SizedBox(
+              height: 100,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(item.product.name,
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, height: 1.4),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis),
+                  const SizedBox(height: 3),
+                  Text(
+                    [if (item.product.brand.isNotEmpty) item.product.brand, item.size].join(' · '),
+                    style: const TextStyle(fontSize: 10, color: AppColors.muted),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const Spacer(),
+                  Row(
+                    children: [
+                      _QuantityStepper(
+                        label: item.product.name,
+                        quantity: item.quantity,
+                        onChanged: (q) => setState(() => item.quantity = q),
+                      ),
+                      const Spacer(),
+                      Text('${formatter.format(item.product.price * item.quantity)}원',
+                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                    ],
+                  ),
+                ],
               ),
             ),
           ),
-          const SizedBox(width: 15),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.product.name,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '사이즈: ${item.size}',
-                  style: const TextStyle(fontSize: 13, color: Colors.grey),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '${formatter.format(item.product.price)}원',
-                  style: const TextStyle(fontSize: 15),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Container(
-                      decoration: BoxDecoration(
-                        border: Border.all(color: Colors.black12),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Row(
-                        children: [
-                          GestureDetector(
-                            onTap: () {
-                              if (item.quantity > 1) {
-                                setState(() => item.quantity--);
-                              } else {
-                                setState(() => _cartItems.remove(item));
-                              }
-                            },
-                            child: const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 8),
-                              child: Icon(Icons.remove, size: 16),
-                            ),
-                          ),
-                          Text(
-                            '${item.quantity}',
-                            style: const TextStyle(fontSize: 14),
-                          ),
-                          GestureDetector(
-                            onTap: () => setState(() => item.quantity++),
-                            child: const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 8),
-                              child: Icon(Icons.add, size: 16),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Spacer(),
-                    GestureDetector(
-                      onTap: () => setState(() => _cartItems.remove(item)),
-                      child: const Icon(
-                        Icons.delete_outline,
-                        color: Colors.grey,
-                        size: 20,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+          Semantics(
+            button: true,
+            label: '${item.product.name} 삭제',
+            child: InkWell(
+              onTap: () => _removeCartItem(item),
+              borderRadius: BorderRadius.circular(8),
+              child: const Padding(
+                padding: EdgeInsets.only(left: 6, bottom: 6),
+                child: Icon(Icons.delete_outline_rounded, color: AppColors.muted, size: 18),
+              ),
             ),
           ),
         ],
@@ -3108,97 +3560,36 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Widget _priceRow(String title, String value) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(title, style: const TextStyle(fontSize: 14, color: Colors.grey)),
-        Text(value, style: const TextStyle(fontSize: 15)),
-      ],
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 1),
+      child: Row(
+        children: [
+          Expanded(child: Text(title, style: const TextStyle(fontSize: 12, color: AppColors.muted))),
+          Text(value, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+        ],
+      ),
     );
   }
-
+  // ==========================================
+  // 👤 [탭 4] 마이
+  // ==========================================
   Widget _buildMyPageScreen() {
+    void notReady() => showAppToast(context, '아직 준비 중인 기능이에요', icon: Icons.schedule_rounded);
+
     return ListView(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.fromLTRB(22, 30, 22, 28),
       children: [
-        const Text(
-          "마이",
-          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 30),
-
-        Row(
-          children: [
-            CircleAvatar(
-              radius: 35,
-              backgroundColor: Colors.black,
-              child: Text(
-                _userName.isNotEmpty ? _userName[0].toUpperCase() : "?",
-                style: const TextStyle(color: Colors.white, fontSize: 24),
-              ),
-            ),
-            const SizedBox(width: 20),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  "$_userName님",
-                  style: const TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                Text(
-                  _userEmail,
-                  style: TextStyle(fontSize: 14, color: Colors.grey[400]),
-                ),
-              ],
-            ),
-          ],
-        ),
-        const SizedBox(height: 40),
-
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
-          children: [
-            _myStatItem("연령대", _userAge),
-            _myStatItem("스타일", _userStyle),
-            _myStatItem("등급", "일반"),
-          ],
-        ),
-        const SizedBox(height: 30),
-        const Divider(height: 1, color: Colors.black12),
-        const SizedBox(height: 20),
-
-        const Text("쇼핑 정보", style: TextStyle(fontSize: 14, color: Colors.grey)),
-        const SizedBox(height: 10),
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.checkroom_outlined, color: Colors.black87),
-          title: const Text("내 옷장", style: TextStyle(fontSize: 16)),
-          trailing: const Icon(Icons.chevron_right, color: Colors.grey),
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => ClosetScreen(token: _token)),
-          ),
-        ),
-        _myMenuTile(
-          Icons.inventory_2_outlined,
-          "주문/배송 조회",
-          badge: _orders.isEmpty ? null : _orders.length.toString(),
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => OrderListScreen(orders: _orders),
-            ),
-          ),
-        ),
-        _myMenuTile(
-          Icons.favorite_border,
-          "찜한 상품",
-          badge: _wishlist.length.toString(),
-          onTap: () {
-            final wishlistedProducts = _allProducts
-                .where((p) => _wishlist.contains(p.id))
-                .toList();
+        const PageHeader(eyebrow: '나만의 스타일 공간', title: '마이'),
+        _buildProfileCard(),
+        _buildProfileFacts(),
+        _myMenuGroup('쇼핑', [
+          _myMenuTile(Icons.checkroom_outlined, '내 옷장',
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ClosetScreen(token: _token)))),
+          _myMenuTile(Icons.inventory_2_outlined, '주문 · 배송',
+              value: _orders.isEmpty ? null : '${_orders.length}건',
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => OrderListScreen(orders: _orders)))),
+          _myMenuTile(Icons.favorite_border_rounded, '찜한 상품', value: '${_wishlist.length}', onTap: () {
+            final wishlistedProducts = _wishlistProducts.values.toList();
             Navigator.of(context).push(
               MaterialPageRoute(
                 builder: (_) => WishlistScreen(
@@ -3209,104 +3600,165 @@ class _MainScreenState extends State<MainScreen> {
                 ),
               ),
             );
-          },
-        ),
-        _myMenuTile(
-          Icons.location_on_outlined,
-          "배송지 관리",
-          onTap: () => ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text("아직 구현 중인 기능입니다.")),
-          ),
-        ),
-
-        const SizedBox(height: 30),
-
-        const Text("설정", style: TextStyle(fontSize: 14, color: Colors.grey)),
-        const SizedBox(height: 10),
-        _myMenuTile(
-          Icons.notifications_none,
-          "알림 설정",
-          onTap: () => ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text("아직 구현 중인 기능입니다.")),
-          ),
-        ),
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.edit_outlined, color: Colors.black87),
-          title: const Text("스타일 프로필 수정", style: TextStyle(fontSize: 16)),
-          trailing: const Icon(Icons.chevron_right, color: Colors.grey),
-          onTap: _showEditProfileDialog,
-        ),
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.lock_outline, color: Colors.black87),
-          title: const Text("비밀번호 변경", style: TextStyle(fontSize: 16)),
-          trailing: const Icon(Icons.chevron_right, color: Colors.grey),
-          onTap: _showChangePasswordDialog,
-        ),
-
-        const SizedBox(height: 30),
-        const Divider(height: 1, color: Colors.black12),
-        const SizedBox(height: 10),
-
-        TextButton(
-          onPressed: _logout,
-          child: const Text(
-            "로그아웃",
-            style: TextStyle(color: Colors.grey, fontSize: 16),
-          ),
-        ),
-        TextButton(
-          onPressed: _showWithdrawDialog,
-          child: const Text(
-            "회원탈퇴",
-            style: TextStyle(color: Colors.red, fontSize: 14),
+          }),
+          _myMenuTile(Icons.place_outlined, '배송지 관리', onTap: notReady),
+        ]),
+        _myMenuGroup('설정', [
+          _myMenuTile(Icons.notifications_none_rounded, '알림 설정', onTap: notReady),
+          _myMenuTile(Icons.edit_outlined, '스타일 프로필', value: _userStyle, onTap: _showEditProfileDialog),
+          _myMenuTile(Icons.lock_outline_rounded, '비밀번호 변경', onTap: _showChangePasswordDialog),
+        ]),
+        Container(
+          margin: const EdgeInsets.only(top: 24),
+          decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(12)),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextButton(
+                  onPressed: _logout,
+                  style: TextButton.styleFrom(minimumSize: const Size.fromHeight(44)),
+                  child: const Text('로그아웃', style: TextStyle(fontSize: 12, color: AppColors.ink)),
+                ),
+              ),
+              Container(width: 1, height: 18, color: AppColors.line),
+              Expanded(
+                child: TextButton(
+                  onPressed: _showWithdrawDialog,
+                  style: TextButton.styleFrom(minimumSize: const Size.fromHeight(44)),
+                  child: const Text('회원탈퇴', style: TextStyle(fontSize: 12, color: AppColors.danger)),
+                ),
+              ),
+            ],
           ),
         ),
       ],
     );
   }
 
-  Widget _myStatItem(String title, String value) {
-    return Column(
-      children: [
-        Text(title, style: const TextStyle(fontSize: 13, color: Colors.grey)),
-        const SizedBox(height: 8),
-        Text(
-          value,
-          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w500),
-        ),
-      ],
-    );
-  }
-
-  Widget _myMenuTile(
-    IconData icon,
-    String title, {
-    String? badge,
-    VoidCallback? onTap,
-  }) {
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      leading: Icon(icon, color: Colors.black87),
-      title: Row(
+  /// ink 배경 프로필 카드 (accent 아바타 · 이름 · 이메일 · 활동 요약 · 편집 버튼)
+  Widget _buildProfileCard() {
+    return Container(
+      padding: const EdgeInsets.all(19),
+      decoration: BoxDecoration(color: AppColors.ink, borderRadius: BorderRadius.circular(20)),
+      child: Row(
         children: [
-          Text(title, style: const TextStyle(fontSize: 16)),
-          if (badge != null) ...[
-            const SizedBox(width: 10),
-            CircleAvatar(
-              radius: 10,
-              backgroundColor: Colors.black,
-              child: Text(
-                badge,
-                style: const TextStyle(color: Colors.white, fontSize: 11),
+          Container(
+            width: 66,
+            height: 66,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(color: AppColors.accent, borderRadius: BorderRadius.circular(22)),
+            child: Text(
+              _userName.isNotEmpty ? _userName.characters.first.toUpperCase() : '?',
+              style: const TextStyle(color: AppColors.ink, fontSize: 23, fontWeight: FontWeight.w800),
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('$_userName님',
+                    style: const TextStyle(color: AppColors.paper, fontSize: 19, fontWeight: FontWeight.w700, letterSpacing: -0.5)),
+                const SizedBox(height: 3),
+                Text(_userEmail,
+                    style: const TextStyle(color: AppColors.onInkMuted, fontSize: 10),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis),
+                const SizedBox(height: 9),
+                PillTag('주문 ${_orders.length}건 · 찜 ${_wishlist.length}개',
+                    background: AppColors.inkSoft, foreground: AppColors.accent),
+              ],
+            ),
+          ),
+          Semantics(
+            button: true,
+            label: '프로필 수정',
+            child: Material(
+              color: AppColors.inkSoft,
+              borderRadius: BorderRadius.circular(11),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(11),
+                onTap: _showEditProfileDialog,
+                child: const SizedBox(width: 34, height: 34, child: Icon(Icons.edit_outlined, size: 18, color: AppColors.paper)),
               ),
             ),
-          ],
+          ),
         ],
       ),
-      trailing: const Icon(Icons.chevron_right, color: Colors.grey),
+    );
+  }
+
+  /// surface-warm 3칸 요약 (연령대 · 선호 스타일 · 회원 등급)
+  Widget _buildProfileFacts() {
+    final facts = [('연령대', _userAge), ('선호 스타일', _userStyle), ('회원 등급', '일반')];
+    return Container(
+      margin: const EdgeInsets.only(top: 12, bottom: 2),
+      padding: const EdgeInsets.symmetric(vertical: 15, horizontal: 8),
+      decoration: BoxDecoration(color: AppColors.surfaceWarm, borderRadius: BorderRadius.circular(16)),
+      child: Row(
+        children: [
+          for (var i = 0; i < facts.length; i++)
+            Expanded(
+              child: Container(
+                decoration: BoxDecoration(
+                  border: i < facts.length - 1 ? const Border(right: BorderSide(color: AppColors.line)) : null,
+                ),
+                child: Column(
+                  children: [
+                    Text(facts[i].$1, style: const TextStyle(fontSize: 10, color: AppColors.muted)),
+                    const SizedBox(height: 4),
+                    Text(facts[i].$2, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _myMenuGroup(String title, List<Widget> tiles) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 25),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 7),
+            child: Text(title,
+                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.muted, letterSpacing: 0.4)),
+          ),
+          ...tiles,
+        ],
+      ),
+    );
+  }
+
+  Widget _myMenuTile(IconData icon, String title, {String? value, VoidCallback? onTap}) {
+    return InkWell(
       onTap: onTap,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 51),
+        padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 3),
+        decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line))),
+        child: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(11)),
+              child: Icon(icon, size: 20),
+            ),
+            const SizedBox(width: 11),
+            Expanded(child: Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700))),
+            if (value != null) ...[
+              Text(value, style: const TextStyle(fontSize: 10, color: AppColors.muted)),
+              const SizedBox(width: 6),
+            ],
+            const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.subtle),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -3322,6 +3774,9 @@ class AuthWrapper extends StatefulWidget {
 }
 
 class _AuthWrapperState extends State<AuthWrapper> {
+  /// 스플래시를 최소한 이만큼은 보여준다 (토큰 확인이 빨라도 깜빡이지 않도록)
+  static const _minSplash = Duration(milliseconds: 1400);
+
   @override
   void initState() {
     super.initState();
@@ -3329,45 +3784,142 @@ class _AuthWrapperState extends State<AuthWrapper> {
   }
 
   Future<void> _checkToken() async {
+    final splashDone = Future.delayed(_minSplash);
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('token');
+    Widget next = const MainScreen();
 
     if (token != null) {
       try {
-        final response = await http.get(
-          Uri.parse('$_baseUrl/auth/me'),
-          headers: {'Authorization': 'Bearer $token'},
-        );
-        if (response.statusCode == 200 && mounted) {
+        final response = await http
+            .get(Uri.parse('$_baseUrl/auth/me'), headers: {'Authorization': 'Bearer $token'})
+            .timeout(const Duration(seconds: 8));
+        if (response.statusCode == 200) {
           final data = jsonDecode(utf8.decode(response.bodyBytes));
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute(
-              builder: (_) => MainScreen(
-                token: token,
-                userName: data['name'],
-                userEmail: data['email'],
-                userAge: data['age'],
-                userStyle: data['style'],
-              ),
-            ),
+          next = MainScreen(
+            token: token,
+            userName: data['name'],
+            userEmail: data['email'],
+            userAge: data['age'],
+            userStyle: data['style'],
+            userGender: data['gender'] ?? '',
           );
-          return;
+        } else {
+          await prefs.remove('token');
         }
-      } catch (_) {}
-      await prefs.remove('token');
+      } catch (_) {
+        await prefs.remove('token');
+      }
     }
 
-    if (mounted) {
-      Navigator.of(
-        context,
-      ).pushReplacement(MaterialPageRoute(builder: (_) => const MainScreen()));
-    }
+    await splashDone;
+    if (!mounted) return;
+    Navigator.of(context).pushReplacement(
+      PageRouteBuilder(
+        transitionDuration: const Duration(milliseconds: 450),
+        pageBuilder: (_, _, _) => next,
+        transitionsBuilder: (_, animation, _, child) => FadeTransition(
+          opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
+          child: child,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => const SplashView(duration: _minSplash);
+}
+
+/// 시안의 스플래시: accent 그라데이션 + 반투명 원 + 브랜드 마크 + 진행 막대
+class SplashView extends StatefulWidget {
+  final Duration duration;
+  const SplashView({super.key, required this.duration});
+
+  @override
+  State<SplashView> createState() => _SplashViewState();
+}
+
+class _SplashViewState extends State<SplashView> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(vsync: this, duration: widget.duration)..forward();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return const Scaffold(
-      body: Center(child: CircularProgressIndicator(color: Colors.black)),
+    final reduceMotion = MediaQuery.of(context).disableAnimations;
+    final intro = CurvedAnimation(
+      parent: _controller,
+      curve: const Interval(0, 0.45, curve: Cubic(0.2, 0.8, 0.2, 1)),
+    );
+    return Semantics(
+      label: 'Weather Style 앱을 불러오는 중',
+      liveRegion: true,
+      child: Scaffold(
+        body: Container(
+          // Scaffold 는 body 에 느슨한 제약을 주므로 화면 전체를 채우도록 크기를 지정한다
+          width: double.infinity,
+          height: double.infinity,
+          decoration: const BoxDecoration(gradient: kAccentGradient),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Positioned(
+                top: -105,
+                right: -120,
+                child: Container(width: 270, height: 270, decoration: const BoxDecoration(color: Color(0x47FFFFFF), shape: BoxShape.circle)),
+              ),
+              Positioned(
+                bottom: -190,
+                left: -170,
+                child: Container(width: 340, height: 340, decoration: const BoxDecoration(color: Color(0x47FFFFFF), shape: BoxShape.circle)),
+              ),
+              AnimatedBuilder(
+                animation: intro,
+                builder: (context, child) => Opacity(
+                  opacity: reduceMotion ? 1 : intro.value,
+                  child: Transform.translate(
+                    offset: Offset(0, reduceMotion ? 0 : 14 * (1 - intro.value)),
+                    child: Transform.scale(scale: reduceMotion ? 1 : 0.96 + 0.04 * intro.value, child: child),
+                  ),
+                ),
+                child: const Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    BrandMark(),
+                    SizedBox(height: 32),
+                    Text('WEATHER STYLE', style: TextStyle(fontSize: 23, fontWeight: FontWeight.w800, letterSpacing: 3.2)),
+                    SizedBox(height: 8),
+                    Text('오늘의 날씨를, 오늘의 스타일로',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xB8171714), letterSpacing: 0.24)),
+                  ],
+                ),
+              ),
+              Positioned(
+                bottom: 58,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(99),
+                  child: SizedBox(
+                    width: 88,
+                    height: 3,
+                    child: AnimatedBuilder(
+                      animation: _controller,
+                      builder: (_, _) => LinearProgressIndicator(
+                        value: Curves.easeInOut.transform(_controller.value),
+                        backgroundColor: const Color(0x70FFFFFF),
+                        color: AppColors.ink,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -3422,6 +3974,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   userEmail: data['email'],
                   userAge: data['age'],
                   userStyle: data['style'],
+                  userGender: data['gender'] ?? '',
                 ),
               ),
             );
@@ -3447,98 +4000,133 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: AppColors.paper,
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 28),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(height: 60),
-              const Text(
-                'Weather\nStyle',
-                style: TextStyle(
-                  fontSize: 36,
-                  fontWeight: FontWeight.w700,
-                  height: 1.2,
-                ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                '날씨에 맞는 오늘의 코디를 추천해드려요.',
-                style: TextStyle(color: Colors.grey, fontSize: 14),
-              ),
-              const SizedBox(height: 50),
-
-              TextField(
-                controller: _emailController,
-                keyboardType: TextInputType.emailAddress,
-                decoration: const InputDecoration(
-                  labelText: '이메일',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _passwordController,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: '비밀번호',
-                  border: OutlineInputBorder(),
-                ),
-                onSubmitted: (_) => _login(),
-              ),
-
-              if (_errorMessage.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Text(
-                  _errorMessage,
-                  style: const TextStyle(color: Colors.red, fontSize: 13),
-                ),
-              ],
-
-              const SizedBox(height: 24),
-              SizedBox(
-                width: double.infinity,
-                height: 52,
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.black,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
+        child: Column(
+          children: [
+            const StatusAccentBar(),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(22, 18, 22, 28),
+                children: [
+                  if (widget.returnAfterLogin)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: IconButton(
+                        tooltip: '뒤로',
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        icon: const Icon(Icons.arrow_back_rounded),
+                      ),
+                    ),
+                  // 브랜드 영역 (스플래시와 같은 마크·문구)
+                  Container(
+                    height: 260,
+                    clipBehavior: Clip.antiAlias,
+                    decoration: BoxDecoration(gradient: kAccentGradient, borderRadius: BorderRadius.circular(AppRadius.xl)),
+                    child: Stack(
+                      children: [
+                        Positioned(
+                          top: -90,
+                          right: -100,
+                          child: Container(
+                            width: 230,
+                            height: 230,
+                            decoration: const BoxDecoration(color: Color(0x47FFFFFF), shape: BoxShape.circle),
+                          ),
+                        ),
+                        const Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              BrandMark(size: 92),
+                              SizedBox(height: 26),
+                              Text('WEATHER STYLE', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: 2.8)),
+                              SizedBox(height: 6),
+                              Text('오늘의 날씨를, 오늘의 스타일로',
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xB8171714))),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  onPressed: _isLoading ? null : _login,
-                  child: _isLoading
-                      ? const CircularProgressIndicator(
-                          color: Colors.white,
-                          strokeWidth: 2,
-                        )
-                      : const Text(
-                          '로그인',
-                          style: TextStyle(color: Colors.white, fontSize: 16),
+                  const SizedBox(height: 28),
+                  Text('로그인', style: Theme.of(context).textTheme.headlineSmall),
+                  const SizedBox(height: 4),
+                  const Text('로그인하면 내 옷장과 스타일에 맞춘 추천을 받을 수 있어요.',
+                      style: TextStyle(fontSize: 12, color: AppColors.muted)),
+                  const SizedBox(height: 20),
+                  TextField(
+                    controller: _emailController,
+                    keyboardType: TextInputType.emailAddress,
+                    autofillHints: const [AutofillHints.email],
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(labelText: '이메일', prefixIcon: Icon(Icons.mail_outline_rounded, size: 20)),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _passwordController,
+                    obscureText: true,
+                    autofillHints: const [AutofillHints.password],
+                    decoration: const InputDecoration(labelText: '비밀번호', prefixIcon: Icon(Icons.lock_outline_rounded, size: 20)),
+                    onSubmitted: (_) => _login(),
+                  ),
+                  if (_errorMessage.isNotEmpty) _FormError(_errorMessage),
+                  const SizedBox(height: 20),
+                  SizedBox(
+                    height: 57,
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
+                        textStyle: const TextStyle(fontFamily: 'NotoSansKR', fontSize: 15, fontWeight: FontWeight.w800),
+                      ),
+                      onPressed: _isLoading ? null : _login,
+                      child: _isLoading
+                          ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.ink))
+                          : const Text('로그인'),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Center(
+                    child: TextButton(
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => RegisterScreen(returnAfterLogin: widget.returnAfterLogin)),
+                      ),
+                      child: const Text.rich(
+                        TextSpan(
+                          text: '계정이 없으신가요? ',
+                          children: [TextSpan(text: '회원가입', style: TextStyle(color: AppColors.ink, fontWeight: FontWeight.w700))],
                         ),
-                ),
-              ),
-
-              const SizedBox(height: 20),
-              Center(
-                child: TextButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => RegisterScreen(
-                        returnAfterLogin: widget.returnAfterLogin,
                       ),
                     ),
                   ),
-                  child: const Text(
-                    '계정이 없으신가요? 회원가입',
-                    style: TextStyle(color: Colors.black54),
-                  ),
-                ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 폼 아래 오류 안내 (아이콘 + 빨간 문구)
+class _FormError extends StatelessWidget {
+  final String message;
+  const _FormError(this.message);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Semantics(
+        liveRegion: true,
+        child: Row(
+          children: [
+            const Icon(Icons.error_outline_rounded, size: 16, color: AppColors.danger),
+            const SizedBox(width: 6),
+            Expanded(child: Text(message, style: const TextStyle(color: AppColors.danger, fontSize: 12))),
+          ],
         ),
       ),
     );
@@ -3563,6 +4151,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final _confirmPasswordController = TextEditingController();
   String _selectedAge = '20대';
   String _selectedStyle = '캐주얼';
+  String _selectedGender = ''; // '' = 선택 안 함
   bool _isLoading = false;
   String _errorMessage = '';
 
@@ -3598,6 +4187,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           'password': _passwordController.text,
           'age': _selectedAge,
           'style': _selectedStyle,
+          'gender': _selectedGender,
         }),
       );
 
@@ -3618,6 +4208,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   userEmail: data['email'],
                   userAge: data['age'],
                   userStyle: data['style'],
+                  userGender: data['gender'] ?? '',
                 ),
               ),
               (route) => false,
@@ -3645,121 +4236,107 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        elevation: 0,
-        iconTheme: const IconThemeData(color: Colors.black),
-        title: const Text(
-          '회원가입',
-          style: TextStyle(color: Colors.black, fontWeight: FontWeight.w600),
-        ),
-      ),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    Widget choiceGroup(String label, List<String> options, String value, ValueChanged<String> onSelect) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.muted)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 7,
+            runSpacing: 7,
             children: [
-              TextField(
-                controller: _nameController,
-                decoration: const InputDecoration(
-                  labelText: '이름',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _emailController,
-                keyboardType: TextInputType.emailAddress,
-                decoration: const InputDecoration(
-                  labelText: '이메일',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _passwordController,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: '비밀번호',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _confirmPasswordController,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: '비밀번호 확인',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 24),
-
-              const Text(
-                '연령대',
-                style: TextStyle(fontSize: 14, color: Colors.grey),
-              ),
-              const SizedBox(height: 8),
-              DropdownButtonFormField<String>(
-                initialValue: _selectedAge,
-                decoration: const InputDecoration(border: OutlineInputBorder()),
-                items: ['10대', '20대', '30대', '40대', '50대이상']
-                    .map((e) => DropdownMenuItem(value: e, child: Text(e)))
-                    .toList(),
-                onChanged: (v) => setState(() => _selectedAge = v!),
-              ),
-              const SizedBox(height: 16),
-
-              const Text(
-                '선호 스타일',
-                style: TextStyle(fontSize: 14, color: Colors.grey),
-              ),
-              const SizedBox(height: 8),
-              DropdownButtonFormField<String>(
-                initialValue: _selectedStyle,
-                decoration: const InputDecoration(border: OutlineInputBorder()),
-                items: ['캐주얼', '스트릿', '포멀', '스포티', '미니멀']
-                    .map((e) => DropdownMenuItem(value: e, child: Text(e)))
-                    .toList(),
-                onChanged: (v) => setState(() => _selectedStyle = v!),
-              ),
-
-              if (_errorMessage.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Text(
-                  _errorMessage,
-                  style: const TextStyle(color: Colors.red, fontSize: 13),
-                ),
-              ],
-
-              const SizedBox(height: 32),
-              SizedBox(
-                width: double.infinity,
-                height: 52,
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.black,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
+              for (final o in options)
+                ChoiceChip(
+                  label: Text(o),
+                  selected: o == value,
+                  showCheckmark: false,
+                  onSelected: (_) => onSelect(o),
+                  labelStyle: TextStyle(
+                    fontSize: 12,
+                    color: o == value ? AppColors.paper : AppColors.muted,
+                    fontWeight: o == value ? FontWeight.w700 : FontWeight.w400,
                   ),
-                  onPressed: _isLoading ? null : _register,
-                  child: _isLoading
-                      ? const CircularProgressIndicator(
-                          color: Colors.white,
-                          strokeWidth: 2,
-                        )
-                      : const Text(
-                          '가입하기',
-                          style: TextStyle(color: Colors.white, fontSize: 16),
-                        ),
                 ),
-              ),
             ],
           ),
+        ],
+      );
+    }
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('회원가입')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(22, 8, 22, 28),
+          children: [
+            const PageHeader(eyebrow: '1분이면 끝나요', title: '나만의 스타일 시작하기'),
+            TextField(
+              controller: _nameController,
+              textInputAction: TextInputAction.next,
+              decoration: const InputDecoration(labelText: '이름', prefixIcon: Icon(Icons.person_outline_rounded, size: 20)),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _emailController,
+              keyboardType: TextInputType.emailAddress,
+              textInputAction: TextInputAction.next,
+              decoration: const InputDecoration(labelText: '이메일', prefixIcon: Icon(Icons.mail_outline_rounded, size: 20)),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _passwordController,
+              obscureText: true,
+              textInputAction: TextInputAction.next,
+              decoration: const InputDecoration(
+                labelText: '비밀번호',
+                helperText: '6자 이상',
+                prefixIcon: Icon(Icons.lock_outline_rounded, size: 20),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _confirmPasswordController,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: '비밀번호 확인', prefixIcon: Icon(Icons.lock_outline_rounded, size: 20)),
+            ),
+            const SizedBox(height: 24),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(color: AppColors.surfaceWarm, borderRadius: BorderRadius.circular(16)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('추천에 사용할 스타일 프로필', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 14),
+                  choiceGroup('성별 (AI 착장 이미지에 사용)', const ['남성', '여성', '선택 안 함'],
+                      _selectedGender.isEmpty ? '선택 안 함' : _selectedGender,
+                      (v) => setState(() => _selectedGender = v == '선택 안 함' ? '' : v)),
+                  const SizedBox(height: 16),
+                  choiceGroup('연령대', const ['10대', '20대', '30대', '40대', '50대이상'], _selectedAge,
+                      (v) => setState(() => _selectedAge = v)),
+                  const SizedBox(height: 16),
+                  choiceGroup('선호 스타일', const ['캐주얼', '스트릿', '포멀', '스포티', '미니멀'], _selectedStyle,
+                      (v) => setState(() => _selectedStyle = v)),
+                ],
+              ),
+            ),
+            if (_errorMessage.isNotEmpty) _FormError(_errorMessage),
+            const SizedBox(height: 24),
+            SizedBox(
+              height: 57,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
+                  textStyle: const TextStyle(fontFamily: 'NotoSansKR', fontSize: 15, fontWeight: FontWeight.w800),
+                ),
+                onPressed: _isLoading ? null : _register,
+                child: _isLoading
+                    ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.ink))
+                    : const Text('가입하기'),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -3833,7 +4410,7 @@ class _ClosetScreenState extends State<ClosetScreen> {
               width: 40,
               height: 4,
               decoration: BoxDecoration(
-                color: Colors.grey[300],
+                color: AppColors.line,
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
@@ -3912,22 +4489,16 @@ class _ClosetScreenState extends State<ClosetScreen> {
             _items.insert(0, item);
           }
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(data['message'] ?? '옷장에 추가됐어요!')),
-        );
+        showAppToast(context, data['message'] ?? '옷장에 추가됐어요!');
       } else if (mounted) {
         print('[옷장] 실패 응답: ${response.body}');
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('업로드 실패 (${response.statusCode})')),
-        );
+        showAppToast(context, '업로드 실패 (${response.statusCode})', icon: Icons.error_outline_rounded);
       }
     } catch (e, stack) {
       print('[옷장] 오류 발생: $e');
       print('[옷장] 스택: $stack');
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('오류: $e')));
+        showAppToast(context, '오류: $e', icon: Icons.error_outline_rounded);
       }
     } finally {
       if (mounted) setState(() => _isUploading = false);
@@ -3946,7 +4517,7 @@ class _ClosetScreenState extends State<ClosetScreen> {
             child: const Text('취소'),
           ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.black),
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.ink),
             onPressed: () => Navigator.pop(context, true),
             child: const Text('삭제', style: TextStyle(color: Colors.white)),
           ),
@@ -3973,257 +4544,137 @@ class _ClosetScreenState extends State<ClosetScreen> {
         : _items.where((i) => i['category'] == _filterCategory).toList();
 
     return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        elevation: 0,
-        iconTheme: const IconThemeData(color: Colors.black),
-        title: const Text(
-          '내 옷장',
-          style: TextStyle(color: Colors.black, fontWeight: FontWeight.w600),
-        ),
-      ),
-      floatingActionButton: FloatingActionButton(
+      appBar: AppBar(title: const Text('내 옷장')),
+      floatingActionButton: FloatingActionButton.extended(
         onPressed: _isUploading ? null : _pickAndUpload,
-        backgroundColor: Colors.black,
-        child: _isUploading
-            ? const SizedBox(
-                width: 22,
-                height: 22,
-                child: CircularProgressIndicator(
-                  color: Colors.white,
-                  strokeWidth: 2,
-                ),
-              )
-            : const Icon(Icons.add, color: Colors.white),
+        backgroundColor: AppColors.accent,
+        foregroundColor: AppColors.ink,
+        elevation: 2,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
+        icon: _isUploading
+            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.ink))
+            : const Icon(Icons.add_a_photo_outlined, size: 20),
+        label: Text(_isUploading ? '분석 중…' : '옷 추가', style: const TextStyle(fontWeight: FontWeight.w700)),
       ),
       body: _isLoading
-          ? const Center(child: CircularProgressIndicator(color: Colors.black))
-          : Column(
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(22, 8, 22, 96),
               children: [
-                // 카테고리 필터
+                PageHeader(eyebrow: 'AI가 분석한 내 옷', title: '옷 ${_items.length}벌'),
                 SizedBox(
-                  height: 48,
+                  height: 36,
                   child: ListView.separated(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
-                    ),
                     scrollDirection: Axis.horizontal,
                     itemCount: _filterOptions.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 8),
+                    separatorBuilder: (_, _) => const SizedBox(width: 7),
                     itemBuilder: (_, i) {
                       final cat = _filterOptions[i];
                       final selected = _filterCategory == cat;
-                      return GestureDetector(
-                        onTap: () => setState(() => _filterCategory = cat),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: selected ? Colors.black : Colors.grey[100],
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Text(
-                            cat,
-                            style: TextStyle(
-                              color: selected ? Colors.white : Colors.black87,
-                              fontSize: 13,
-                              fontWeight: selected
-                                  ? FontWeight.w600
-                                  : FontWeight.normal,
-                            ),
-                          ),
+                      return ChoiceChip(
+                        label: Text(cat),
+                        selected: selected,
+                        showCheckmark: false,
+                        onSelected: (_) => setState(() => _filterCategory = cat),
+                        labelStyle: TextStyle(
+                          fontSize: 12,
+                          color: selected ? AppColors.paper : AppColors.muted,
+                          fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
                         ),
                       );
                     },
                   ),
                 ),
-
-                // 아이템 수
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 4,
+                const SizedBox(height: 16),
+                if (filtered.isEmpty)
+                  EmptyState(
+                    icon: Icons.checkroom_outlined,
+                    title: _filterCategory == '전체' ? '옷장이 비어 있어요' : '$_filterCategory 옷이 없어요',
+                    message: _filterCategory == '전체'
+                        ? '옷 사진을 올리면 AI가 종류·색상·계절을\n분석해 추천에 활용해요.'
+                        : '다른 카테고리를 선택해 보세요.',
+                  )
+                else
+                  GridView.builder(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 3,
+                      childAspectRatio: 0.66,
+                      crossAxisSpacing: 10,
+                      mainAxisSpacing: 14,
+                    ),
+                    itemCount: filtered.length,
+                    itemBuilder: (_, i) => _buildClosetTile(filtered[i]),
                   ),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      '${filtered.length}개',
-                      style: const TextStyle(color: Colors.grey, fontSize: 13),
+              ],
+            ),
+    );
+  }
+
+  Widget _buildClosetTile(Map<String, dynamic> item) {
+    final url = item['image_url'].startsWith('http')
+        ? item['image_url']
+        : '$_baseUrl${item['image_url']}?token=${widget.token}';
+    return InkWell(
+      borderRadius: BorderRadius.circular(15),
+      onTap: () => Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => ClothDetailScreen(item: item, token: widget.token)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(15),
+                  child: ColoredBox(
+                    color: AppColors.surface,
+                    child: Image.network(
+                      url,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => const Icon(Icons.checkroom_outlined, color: AppColors.subtle, size: 32),
                     ),
                   ),
                 ),
-
-                // 그리드
-                Expanded(
-                  child: filtered.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(
-                                Icons.checkroom_outlined,
-                                size: 64,
-                                color: Colors.grey,
-                              ),
-                              const SizedBox(height: 16),
-                              Text(
-                                _filterCategory == '전체'
-                                    ? '옷장이 비어있습니다.'
-                                    : '$_filterCategory 카테고리에 옷이 없습니다.',
-                                style: const TextStyle(
-                                  color: Colors.grey,
-                                  fontSize: 15,
-                                ),
-                              ),
-                              if (_filterCategory == '전체') ...[
-                                const SizedBox(height: 8),
-                                const Text(
-                                  '+ 버튼으로 옷 사진을 추가해보세요.',
-                                  style: TextStyle(
-                                    color: Colors.grey,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        )
-                      : GridView.builder(
-                          padding: const EdgeInsets.fromLTRB(10, 4, 10, 80),
-                          gridDelegate:
-                              const SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: 4,
-                                childAspectRatio: 0.85,
-                                crossAxisSpacing: 6,
-                                mainAxisSpacing: 10,
-                              ),
-                          itemCount: filtered.length,
-                          itemBuilder: (_, i) {
-                            final item = filtered[i];
-                            return GestureDetector(
-                              onTap: () => Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => ClothDetailScreen(
-                                    item: item,
-                                    token: widget.token,
-                                  ),
-                                ),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  // 이미지 카드
-                                  Expanded(
-                                    child: Stack(
-                                      children: [
-                                        ClipRRect(
-                                          borderRadius: BorderRadius.circular(6),
-                                          child: Image.network(
-                                          item['image_url'].startsWith('http')
-                                              ? item['image_url']
-                                              : '$_baseUrl${item['image_url']}?token=${widget.token}',
-                                          fit: BoxFit.cover,
-                                          width: double.infinity,
-                                          height: double.infinity,
-                                          errorBuilder: (_, _, _) => Container(
-                                            color: Colors.grey[100],
-                                            child: const Center(
-                                              child: Icon(
-                                                Icons.checkroom_outlined,
-                                                color: Colors.grey,
-                                                size: 32,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                      // 계절 뱃지 (좌상단)
-                                      if (item['season'] != null)
-                                        Positioned(
-                                          top: 4,
-                                          left: 4,
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 4,
-                                              vertical: 1,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: Colors.black.withOpacity(
-                                                0.65,
-                                              ),
-                                              borderRadius:
-                                                  BorderRadius.circular(3),
-                                            ),
-                                            child: Text(
-                                              item['season'],
-                                              style: const TextStyle(
-                                                color: Colors.white,
-                                                fontSize: 8,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      // 삭제 X 버튼 (우상단)
-                                      Positioned(
-                                        top: 2,
-                                        right: 2,
-                                        child: GestureDetector(
-                                          onTap: () => _deleteItem(item),
-                                          child: Container(
-                                            width: 24,
-                                            height: 24,
-                                            decoration: BoxDecoration(
-                                              color: Colors.black.withValues(
-                                                alpha: 0.65,
-                                              ),
-                                              shape: BoxShape.circle,
-                                            ),
-                                            child: const Icon(
-                                              Icons.close,
-                                              color: Colors.white,
-                                              size: 14,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                // 설명 (제목)
-                                Text(
-                                  item['description'] ?? '기타',
-                                  style: const TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w500,
-                                    height: 1.2,
-                                  ),
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                const SizedBox(height: 2),
-                                // 색상 · 스타일
-                                Text(
-                                  '${item['color'] ?? ''} · ${item['style'] ?? ''}',
-                                  style: const TextStyle(
-                                    fontSize: 8,
-                                    color: Colors.grey,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
-                              ),
-                            );
-                          },
-                        ),
+                if (item['season'] != null)
+                  Positioned(top: 7, left: 7, child: PillTag(item['season'])),
+                Positioned(
+                  top: 5,
+                  right: 5,
+                  child: Semantics(
+                    button: true,
+                    label: '${item['description'] ?? '옷'} 삭제',
+                    child: Material(
+                      color: const Color(0xE6FFFFFF),
+                      shape: const CircleBorder(),
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: () => _deleteItem(item),
+                        child: const SizedBox(width: 28, height: 28, child: Icon(Icons.close_rounded, size: 15)),
+                      ),
+                    ),
+                  ),
                 ),
               ],
             ),
+          ),
+          const SizedBox(height: 7),
+          Text(item['description'] ?? '기타',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, height: 1.3),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis),
+          const SizedBox(height: 2),
+          Text(
+            [item['color'], item['style']].where((v) => v != null && '$v'.isNotEmpty).join(' · '),
+            style: const TextStyle(fontSize: 10, color: AppColors.muted),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+      ),
     );
   }
 }
@@ -4243,123 +4694,90 @@ class ClothDetailScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final url = item['image_url'].startsWith('http') ? item['image_url'] : '$_baseUrl${item['image_url']}?token=$token';
     return Scaffold(
-      appBar: AppBar(
-        title: const Text("옷 상세보기"),
-        elevation: 0,
-      ),
-      body: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // 이미지
-            Container(
-              width: double.infinity,
-              height: 400,
-              color: Colors.grey[200],
-              child: Image.network(
-                item['image_url'].startsWith('http')
-                    ? item['image_url']
-                    : '$_baseUrl${item['image_url']}?token=$token',
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) =>
-                    const Icon(Icons.image, size: 100, color: Colors.grey),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // 설명
-                  Text(
-                    item['description'] ?? '기타',
-                    style: const TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-
-                  // 정보
-                  _infoRow("카테고리", item['category'] ?? '기타'),
-                  _infoRow("색상", item['color'] ?? '알 수 없음'),
-                  _infoRow("스타일", item['style'] ?? '캐주얼'),
-                  _infoRow("계절", item['season'] ?? '사계절'),
-                  const SizedBox(height: 30),
-
-                  // 버튼
-                  Row(
-                    children: [
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          onPressed: () =>
-                              Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => ClothEditScreen(
-                                    item: item,
-                                    token: token,
-                                  ),
-                                ),
-                              ),
-                          icon: const Icon(Icons.edit),
-                          label: const Text("편집"),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.black,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          onPressed: () => _deleteItem(context),
-                          icon: const Icon(Icons.delete),
-                          label: const Text("삭제"),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.red[400],
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _infoRow(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      appBar: AppBar(title: const Text('옷 상세')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(22, 8, 22, 28),
         children: [
-          Text(
-            label,
-            style: const TextStyle(
-              fontSize: 14,
-              color: Colors.grey,
+          ClipRRect(
+            borderRadius: BorderRadius.circular(19),
+            child: Container(
+              height: 380,
+              color: AppColors.surface,
+              child: Image.network(
+                url,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => const Icon(Icons.checkroom_outlined, size: 64, color: AppColors.subtle),
+              ),
             ),
           ),
-          Text(
-            value,
-            style: const TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w500,
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              PillTag(item['category'] ?? '기타'),
+              const SizedBox(width: 6),
+              PillTag(item['season'] ?? '사계절', background: AppColors.accent, foreground: AppColors.ink),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(item['description'] ?? '기타', style: Theme.of(context).textTheme.headlineSmall),
+          const SizedBox(height: 18),
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 15, horizontal: 8),
+            decoration: BoxDecoration(color: AppColors.surfaceWarm, borderRadius: BorderRadius.circular(16)),
+            child: Row(
+              children: [
+                _infoCell('카테고리', item['category'] ?? '기타', divider: true),
+                _infoCell('색상', item['color'] ?? '알 수 없음', divider: true),
+                _infoCell('스타일', item['style'] ?? '캐주얼'),
+              ],
             ),
+          ),
+          const SizedBox(height: 24),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => _deleteItem(context),
+                  style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(50), foregroundColor: AppColors.danger),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                  label: const Text('삭제'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: ElevatedButton.icon(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => ClothEditScreen(item: item, token: token)),
+                  ),
+                  style: ElevatedButton.styleFrom(minimumSize: const Size.fromHeight(50)),
+                  icon: const Icon(Icons.edit_outlined, size: 18),
+                  label: const Text('정보 편집'),
+                ),
+              ),
+            ],
           ),
         ],
       ),
     );
   }
 
+  Widget _infoCell(String label, String value, {bool divider = false}) {
+    return Expanded(
+      child: Container(
+        decoration: BoxDecoration(border: divider ? const Border(right: BorderSide(color: AppColors.line)) : null),
+        child: Column(
+          children: [
+            Text(label, style: const TextStyle(fontSize: 10, color: AppColors.muted)),
+            const SizedBox(height: 4),
+            Text(value, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+          ],
+        ),
+      ),
+    );
+  }
   Future<void> _deleteItem(BuildContext context) async {
     final confirm = await showDialog<bool>(
       context: context,
@@ -4387,16 +4805,12 @@ class ClothDetailScreen extends StatelessWidget {
         );
 
         if (response.statusCode == 200 && context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text("옷이 삭제되었습니다.")),
-          );
+          showAppToast(context, "옷이 삭제되었습니다.");
           Navigator.pop(context, true);
         }
       } catch (e) {
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text("삭제 실패: $e")),
-          );
+          showAppToast(context, "삭제 실패: $e", icon: Icons.error_outline_rounded);
         }
       }
     }
@@ -4455,145 +4869,82 @@ class _ClothEditScreenState extends State<ClothEditScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text("옷 편집"),
-        elevation: 0,
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // 설명
-            const Text(
-              "설명",
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _descriptionController,
-              onChanged: (value) => _description = value,
-              decoration: InputDecoration(
-                hintText: "예: 오버핏 셔츠",
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 12,
+      appBar: AppBar(title: const Text('옷 정보 편집')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(22, 8, 22, 28),
+        children: [
+          const PageHeader(eyebrow: 'AI 분석 결과를 다듬어요', title: '옷 정보'),
+          TextField(
+            controller: _descriptionController,
+            onChanged: (value) => _description = value,
+            decoration: const InputDecoration(labelText: '이름', hintText: '예: 오버핏 셔츠'),
+            maxLines: 1,
+          ),
+          const SizedBox(height: 22),
+          _buildDropdown('카테고리', _category, _categories, (v) => setState(() => _category = v)),
+          _buildDropdown('색상', _color, _colors, (v) => setState(() => _color = v)),
+          _buildDropdown('스타일', _style, _styles, (v) => setState(() => _style = v)),
+          _buildDropdown('계절', _season, _seasons, (v) => setState(() => _season = v)),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => Navigator.pop(context),
+                  style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+                  child: const Text('취소'),
                 ),
               ),
-              maxLines: 2,
-            ),
-            const SizedBox(height: 20),
-
-            // 카테고리
-            _buildDropdown("카테고리", _category, _categories, (value) {
-              setState(() => _category = value);
-            }),
-            const SizedBox(height: 16),
-
-            // 색상
-            _buildDropdown("색상", _color, _colors, (value) {
-              setState(() => _color = value);
-            }),
-            const SizedBox(height: 16),
-
-            // 스타일
-            _buildDropdown("스타일", _style, _styles, (value) {
-              setState(() => _style = value);
-            }),
-            const SizedBox(height: 16),
-
-            // 계절
-            _buildDropdown("계절", _season, _seasons, (value) {
-              setState(() => _season = value);
-            }),
-            const SizedBox(height: 30),
-
-            // 버튼
-            Row(
-              children: [
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: _isLoading ? null : _saveChanges,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.black,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                    ),
-                    child: _isLoading
-                        ? const SizedBox(
-                            height: 20,
-                            width: 20,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              valueColor:
-                                  AlwaysStoppedAnimation<Color>(Colors.white),
-                            ),
-                          )
-                        : const Text("저장"),
-                  ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: ElevatedButton(
+                  onPressed: _isLoading ? null : _saveChanges,
+                  style: ElevatedButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+                  child: _isLoading
+                      ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.ink))
+                      : const Text('저장'),
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: () => Navigator.pop(context),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.grey[300],
-                      foregroundColor: Colors.black,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                    ),
-                    child: const Text("취소"),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildDropdown(
-    String label,
-    String value,
-    List<String> items,
-    Function(String) onChanged,
-  ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 8),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(
-            border: Border.all(color: Colors.grey[300]!),
-            borderRadius: BorderRadius.circular(8),
+  /// 선택지를 칩으로 보여준다 (드롭다운보다 한눈에 비교·선택 가능)
+  Widget _buildDropdown(String label, String value, List<String> items, Function(String) onChanged) {
+    final options = items.contains(value) ? items : [value, ...items];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.muted)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 7,
+            runSpacing: 7,
+            children: [
+              for (final o in options)
+                ChoiceChip(
+                  label: Text(o),
+                  selected: o == value,
+                  showCheckmark: false,
+                  onSelected: (_) => onChanged(o),
+                  labelStyle: TextStyle(
+                    fontSize: 12,
+                    color: o == value ? AppColors.paper : AppColors.muted,
+                    fontWeight: o == value ? FontWeight.w700 : FontWeight.w400,
+                  ),
+                ),
+            ],
           ),
-          child: DropdownButton<String>(
-            isExpanded: true,
-            underline: const SizedBox(),
-            value: items.contains(value) ? value : items[0],
-            items: items
-                .map((item) => DropdownMenuItem(
-                      value: item,
-                      child: Text(item),
-                    ))
-                .toList(),
-            onChanged: (newValue) {
-              if (newValue != null) onChanged(newValue);
-            },
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
-
   Future<void> _saveChanges() async {
     setState(() => _isLoading = true);
 
@@ -4614,20 +4965,14 @@ class _ClothEditScreenState extends State<ClothEditScreen> {
       );
 
       if (response.statusCode == 200 && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text("변경사항이 저장되었습니다.")),
-        );
+        showAppToast(context, "변경사항이 저장되었습니다.");
         Navigator.pop(context, true);
       } else if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("저장 실패 (${response.statusCode})")),
-        );
+        showAppToast(context, "저장 실패 (${response.statusCode})", icon: Icons.error_outline_rounded);
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("오류: $e")),
-        );
+        showAppToast(context, "오류: $e", icon: Icons.error_outline_rounded);
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -4643,7 +4988,7 @@ class WishlistScreen extends StatefulWidget {
   final List<Product> wishlistedProducts;
   final Set<String> wishlist;
   final void Function(Product) onToggleWishlist;
-  final void Function(Product, String) onAddToCart;
+  final void Function(Product, String, {bool showMessage}) onAddToCart;
 
   const WishlistScreen({
     super.key,
@@ -4666,23 +5011,20 @@ class _WishlistScreenState extends State<WishlistScreen> {
   void initState() {
     super.initState();
     _products = List.from(widget.wishlistedProducts);
+    // 가격이 있는(구매 가능한) 상품만 장바구니 담기 대상으로 미리 선택한다
     for (final p in _products) {
-      _selected.add(p.id);
+      if (p.purchasable) _selected.add(p.id);
       _selectedSizes[p.id] = null;
     }
   }
 
-  bool get _allSelected =>
-      _products.isNotEmpty && _selected.length == _products.length;
+  List<Product> get _purchasable => _products.where((p) => p.purchasable).toList();
 
-  void _toggleSelect(String id) {
-    setState(() {
-      if (_selected.contains(id)) {
-        _selected.remove(id);
-      } else {
-        _selected.add(id);
-      }
-    });
+  bool get _allSelected => _purchasable.isNotEmpty && _selected.length == _purchasable.length;
+
+  void _toggleSelect(Product p) {
+    if (!p.purchasable) return;
+    setState(() => _selected.contains(p.id) ? _selected.remove(p.id) : _selected.add(p.id));
   }
 
   void _toggleSelectAll() {
@@ -4690,7 +5032,7 @@ class _WishlistScreenState extends State<WishlistScreen> {
       if (_allSelected) {
         _selected.clear();
       } else {
-        _selected.addAll(_products.map((p) => p.id));
+        _selected.addAll(_purchasable.map((p) => p.id));
       }
     });
   }
@@ -4702,98 +5044,65 @@ class _WishlistScreenState extends State<WishlistScreen> {
       _selected.remove(product.id);
       _selectedSizes.remove(product.id);
     });
+    showAppToast(context, '찜 목록에서 제외했어요', icon: Icons.favorite_border_rounded);
   }
 
-  List<Product> get _selectedWithoutSize => _products
-      .where((p) => _selected.contains(p.id) && _selectedSizes[p.id] == null)
-      .toList();
+  List<Product> get _selectedWithoutSize =>
+      _products.where((p) => _selected.contains(p.id) && _selectedSizes[p.id] == null).toList();
 
-  List<Product> get _selectedProducts =>
-      _products.where((p) => _selected.contains(p.id)).toList();
+  List<Product> get _selectedProducts => _products.where((p) => _selected.contains(p.id)).toList();
 
-  int get _selectedSubtotal =>
-      _selectedProducts.fold(0, (sum, p) => sum + p.price);
+  int get _selectedSubtotal => _selectedProducts.fold(0, (sum, p) => sum + p.price);
 
   Future<void> _showSizePicker(Product product) async {
     String? picked = _selectedSizes[product.id];
     await showModalBottomSheet(
       context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
       builder: (ctx) => StatefulBuilder(
         builder: (_, setSS) => Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
+          padding: const EdgeInsets.fromLTRB(22, 24, 22, 32),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                product.name,
-                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-              ),
+              Text(product.name,
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis),
               const SizedBox(height: 4),
-              const Text(
-                '사이즈를 선택해주세요',
-                style: TextStyle(fontSize: 13, color: Colors.grey),
-              ),
+              const Text('사이즈를 선택해 주세요', style: TextStyle(fontSize: 12, color: AppColors.muted)),
               const SizedBox(height: 16),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: product.sizes.map((size) {
                   final sel = picked == size;
-                  return GestureDetector(
-                    onTap: () => setSS(() => picked = size),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        color: sel ? Colors.black : Colors.white,
-                        border: Border.all(
-                          color: sel ? Colors.black : Colors.grey[300]!,
-                        ),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        size,
-                        style: TextStyle(
-                          color: sel ? Colors.white : Colors.black87,
-                          fontWeight: sel ? FontWeight.bold : FontWeight.normal,
-                        ),
-                      ),
+                  return ChoiceChip(
+                    label: Text(size),
+                    selected: sel,
+                    showCheckmark: false,
+                    onSelected: (_) => setSS(() => picked = size),
+                    labelStyle: TextStyle(
+                      fontSize: 13,
+                      color: sel ? AppColors.paper : AppColors.ink,
+                      fontWeight: sel ? FontWeight.w700 : FontWeight.w400,
                     ),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
                   );
                 }).toList(),
               ),
               const SizedBox(height: 24),
               SizedBox(
                 width: double.infinity,
-                height: 50,
+                height: 52,
                 child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.black,
-                    disabledBackgroundColor: Colors.grey[300],
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                  ),
                   onPressed: picked == null
                       ? null
                       : () {
                           setState(() => _selectedSizes[product.id] = picked);
                           Navigator.pop(ctx);
                         },
-                  child: Text(
-                    picked == null ? '사이즈를 선택해주세요' : '확인',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
+                  child: Text(picked == null ? '사이즈를 선택해 주세요' : '확인'),
                 ),
               ),
             ],
@@ -4808,16 +5117,9 @@ class _WishlistScreenState extends State<WishlistScreen> {
       showDialog(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('사이즈 미선택'),
-          content: Text(
-            '${_selectedWithoutSize.map((p) => p.name).join(', ')}의 사이즈를 선택해주세요.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('확인'),
-            ),
-          ],
+          title: const Text('사이즈를 선택해 주세요'),
+          content: Text('${_selectedWithoutSize.map((p) => p.name).join(', ')}의 사이즈가 아직 선택되지 않았어요.'),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('확인'))],
         ),
       );
       return;
@@ -4827,19 +5129,11 @@ class _WishlistScreenState extends State<WishlistScreen> {
     for (final product in _selectedProducts) {
       final size = _selectedSizes[product.id];
       if (size != null) {
-        widget.onAddToCart(product, size);
+        widget.onAddToCart(product, size, showMessage: false);
         addedCount++;
       }
     }
-
-    if (addedCount > 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('$addedCount개의 상품을 장바구니에 추가했습니다.'),
-          duration: const Duration(seconds: 2),
-        ),
-      );
-    }
+    if (addedCount > 0) showAppToast(context, '$addedCount개 상품을 장바구니에 담았어요');
   }
 
   @override
@@ -4847,168 +5141,91 @@ class _WishlistScreenState extends State<WishlistScreen> {
     final formatter = NumberFormat('#,###');
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('찜한 상품'),
-        elevation: 0,
-        backgroundColor: Colors.white,
-        foregroundColor: Colors.black,
-      ),
+      appBar: AppBar(title: const Text('찜한 상품')),
       body: _products.isEmpty
           ? const Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.favorite_outline,
-                    size: 64,
-                    color: Colors.grey,
-                  ),
-                  SizedBox(height: 16),
-                  Text(
-                    '찜한 상품이 없습니다.',
-                    style: TextStyle(color: Colors.grey, fontSize: 16),
-                  ),
-                ],
+              child: EmptyState(
+                icon: Icons.favorite_border_rounded,
+                title: '찜한 상품이 없어요',
+                message: '마음에 드는 코디의 하트를 눌러\n이곳에 모아 보세요.',
               ),
             )
           : Column(
               children: [
                 Padding(
-                  padding: const EdgeInsets.all(16),
+                  padding: const EdgeInsets.fromLTRB(12, 4, 22, 4),
                   child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      GestureDetector(
-                        onTap: _toggleSelectAll,
-                        child: Row(
-                          children: [
-                            Checkbox(
-                              value: _allSelected,
-                              onChanged: (_) => _toggleSelectAll(),
-                            ),
-                            const Text('모두선택'),
-                          ],
-                        ),
+                      Checkbox(
+                        value: _allSelected,
+                        onChanged: _purchasable.isEmpty ? null : (_) => _toggleSelectAll(),
+                        activeColor: AppColors.ink,
                       ),
-                      Text(
-                        '${_selected.length}/${_products.length}',
-                        style: const TextStyle(fontSize: 14, color: Colors.grey),
-                      ),
+                      const Text('구매 가능 상품 모두 선택', style: TextStyle(fontSize: 12)),
+                      const Spacer(),
+                      Text('${_products.length}개', style: const TextStyle(fontSize: 11, color: AppColors.muted)),
                     ],
                   ),
                 ),
-                const Divider(height: 1, color: Colors.black12),
+                const Divider(),
                 Expanded(
                   child: ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 22, 16),
                     itemCount: _products.length,
                     itemBuilder: (ctx, idx) {
                       final product = _products[idx];
                       final isSelected = _selected.contains(product.id);
-                      final formatter = NumberFormat('#,###');
-
                       return Container(
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          border: Border(
-                            bottom: BorderSide(
-                              color: Colors.grey[200]!,
-                            ),
-                          ),
-                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line))),
                         child: Row(
                           children: [
                             Checkbox(
                               value: isSelected,
-                              onChanged: (_) => _toggleSelect(product.id),
+                              onChanged: product.purchasable ? (_) => _toggleSelect(product) : null,
+                              activeColor: AppColors.ink,
                             ),
-                            const SizedBox(width: 12),
                             ClipRRect(
-                              borderRadius: BorderRadius.circular(8),
-                              child: Image.network(
-                                '$_baseUrl${product.imageUrl}',
-                                width: 70,
-                                height: 70,
-                                fit: BoxFit.cover,
-                                cacheWidth: 140,
-                                cacheHeight: 140,
-                                errorBuilder: (_, __, ___) => Container(
-                                  width: 70,
-                                  height: 70,
-                                  color: Colors.grey[100],
-                                  child: const Icon(
-                                    Icons.image_not_supported_outlined,
-                                    color: Colors.grey,
-                                  ),
-                                ),
-                              ),
+                              borderRadius: BorderRadius.circular(13),
+                              child: ProductImage(product.imageUrl, width: 76, height: 76, cacheSize: 200),
                             ),
                             const SizedBox(width: 12),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    product.name,
-                                    style: const TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    '${formatter.format(product.price)}원',
-                                    style: const TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  if (isSelected)
-                                    Row(
-                                      children: [
-                                        ElevatedButton(
-                                          style: ElevatedButton.styleFrom(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 8,
-                                              vertical: 4,
-                                            ),
-                                            backgroundColor: Colors.black,
-                                            minimumSize: const Size(0, 0),
+                                  Text(product.name,
+                                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis),
+                                  const SizedBox(height: 5),
+                                  if (product.purchasable) ...[
+                                    Text('${formatter.format(product.price)}원',
+                                        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                                    if (isSelected)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 6),
+                                        child: OutlinedButton(
+                                          onPressed: () => _showSizePicker(product),
+                                          style: OutlinedButton.styleFrom(
+                                            minimumSize: const Size(0, 30),
+                                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                                            textStyle: const TextStyle(fontFamily: 'NotoSansKR', fontSize: 11),
                                           ),
-                                          onPressed: () =>
-                                              _showSizePicker(product),
-                                          child: Text(
-                                            _selectedSizes[product.id] ?? '사이즈',
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 12,
-                                            ),
-                                          ),
+                                          child: Text(_selectedSizes[product.id] == null
+                                              ? '사이즈 선택'
+                                              : '사이즈 ${_selectedSizes[product.id]}'),
                                         ),
-                                        const SizedBox(width: 8),
-                                        GestureDetector(
-                                          onTap: () =>
-                                              _removeFromWishlist(product),
-                                          child: const Icon(
-                                            Icons.delete_outline,
-                                            size: 18,
-                                            color: Colors.grey,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
+                                      ),
+                                  ] else
+                                    const Text('코디 참고 · 구매 불가', style: TextStyle(fontSize: 11, color: AppColors.muted)),
                                 ],
                               ),
                             ),
-                            GestureDetector(
-                              onTap: () => _removeFromWishlist(product),
-                              child: const Icon(
-                                Icons.favorite,
-                                color: Colors.red,
-                                size: 24,
-                              ),
+                            IconButton(
+                              tooltip: '찜 해제',
+                              onPressed: () => _removeFromWishlist(product),
+                              icon: const Icon(Icons.favorite_rounded, color: AppColors.success),
                             ),
                           ],
                         ),
@@ -5018,59 +5235,34 @@ class _WishlistScreenState extends State<WishlistScreen> {
                 ),
                 if (_selected.isNotEmpty)
                   Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      border: Border(
-                        top: BorderSide(
-                          color: Colors.grey[200]!,
-                        ),
-                      ),
+                    padding: const EdgeInsets.fromLTRB(22, 14, 22, 18),
+                    decoration: const BoxDecoration(
+                      color: AppColors.paper,
+                      border: Border(top: BorderSide(color: AppColors.line)),
                     ),
-                    child: Column(
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            const Text(
-                              '총액',
-                              style: TextStyle(
-                                fontSize: 14,
-                                color: Colors.grey,
-                              ),
-                            ),
-                            Text(
-                              '${formatter.format(_selectedSubtotal)}원',
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          width: double.infinity,
-                          height: 50,
-                          child: ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.black,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                            ),
-                            onPressed:
-                                _selected.isEmpty ? null : _addSelectedToCart,
-                            child: const Text(
-                              '선택한 상품 장바구니에 추가',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                              ),
+                    child: SafeArea(
+                      top: false,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text('${_selected.length}개 선택', style: const TextStyle(fontSize: 11, color: AppColors.muted)),
+                                Text('${formatter.format(_selectedSubtotal)}원',
+                                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                              ],
                             ),
                           ),
-                        ),
-                      ],
+                          ElevatedButton.icon(
+                            onPressed: _addSelectedToCart,
+                            style: ElevatedButton.styleFrom(minimumSize: const Size(0, 48)),
+                            icon: const Icon(Icons.shopping_cart_outlined, size: 18),
+                            label: const Text('장바구니 담기'),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
               ],
@@ -5105,283 +5297,162 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
   String _payMethod = '신용카드';
   bool _agreed = false;
   final List<String> _payMethods = ['신용카드', '카카오페이', '네이버페이', '무통장입금'];
+  static const _payIcons = {
+    '신용카드': Icons.credit_card_rounded,
+    '카카오페이': Icons.chat_bubble_outline_rounded,
+    '네이버페이': Icons.account_balance_wallet_outlined,
+    '무통장입금': Icons.account_balance_outlined,
+  };
 
   @override
   Widget build(BuildContext context) {
     final formatter = NumberFormat('#,###');
-    final subtotal = widget.cartItems.fold<int>(
-      0,
-      (sum, item) => sum + item.product.price * item.quantity,
-    );
+    final subtotal = widget.cartItems.fold<int>(0, (sum, item) => sum + item.product.price * item.quantity);
     final shipping = subtotal >= 50000 ? 0 : 3000;
     final total = subtotal + shipping;
 
     return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: Colors.black),
-          onPressed: () => Navigator.pop(context),
-        ),
-        title: const Text(
-          '주문/결제',
-          style: TextStyle(
-            color: Colors.black,
-            fontSize: 18,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ),
+      appBar: AppBar(title: const Text('주문 · 결제')),
       body: ListView(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.fromLTRB(22, 8, 22, 28),
         children: [
-          // ── 주문 상품 ──
-          _sectionTitle('주문 상품 (${widget.cartItems.length}개)'),
-          const SizedBox(height: 12),
-          ...widget.cartItems.map(
-            (item) => Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Row(
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: Image.network(
-                      '$_baseUrl${item.product.imageUrl}',
-                      width: 64,
-                      height: 64,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => Container(
-                        width: 64,
-                        height: 64,
-                        color: Colors.grey[100],
-                        child: const Icon(
-                          Icons.image_not_supported_outlined,
-                          color: Colors.grey,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+          _section(
+            '주문 상품 ${widget.cartItems.length}개',
+            Column(
+              children: [
+                for (final item in widget.cartItems)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Row(
                       children: [
-                        Text(
-                          item.product.name,
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w500,
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(11),
+                          child: ProductImage(item.product.imageUrl, width: 58, height: 58, cacheSize: 160),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(item.product.name,
+                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis),
+                              const SizedBox(height: 2),
+                              Text('${item.size} · ${item.quantity}개', style: const TextStyle(fontSize: 10, color: AppColors.muted)),
+                            ],
                           ),
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '사이즈: ${item.size} / 수량: ${item.quantity}',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: Colors.grey,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '${formatter.format(item.product.price * item.quantity)}원',
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
+                        Text('${formatter.format(item.product.price * item.quantity)}원',
+                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
                       ],
                     ),
                   ),
-                ],
-              ),
+              ],
             ),
           ),
-
-          const Divider(height: 32, color: Colors.black12),
-
-          // ── 배송지 ──
-          _sectionTitle('배송 정보'),
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.grey[50],
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: Colors.black12),
-            ),
-            child: Column(
+          _section(
+            '배송',
+            Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  '배송지 정보 (향후 기능)',
-                  style: TextStyle(color: Colors.grey, fontSize: 13),
-                ),
-                const SizedBox(height: 8),
                 Container(
                   width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                  decoration: BoxDecoration(
-                    border: Border.all(color: Colors.black26),
-                    borderRadius: BorderRadius.circular(6),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(AppRadius.md)),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.place_outlined, size: 18, color: AppColors.muted),
+                      SizedBox(width: 8),
+                      Expanded(child: Text('배송지 관리는 준비 중이에요', style: TextStyle(fontSize: 12, color: AppColors.muted))),
+                    ],
                   ),
-                  alignment: Alignment.center,
-                  child: const Text(
-                    '배송지 선택 (Coming Soon)',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w500,
-                      color: Colors.grey,
+                ),
+                const SizedBox(height: 12),
+                _choices(['일반배송', '빠른배송'], _deliveryMethod, (m) => setState(() => _deliveryMethod = m)),
+              ],
+            ),
+          ),
+          _section(
+            '결제 수단',
+            GridView.count(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              crossAxisCount: 2,
+              mainAxisSpacing: 8,
+              crossAxisSpacing: 8,
+              childAspectRatio: 3.1,
+              children: [
+                for (final m in _payMethods)
+                  Semantics(
+                    selected: _payMethod == m,
+                    button: true,
+                    child: Material(
+                      color: _payMethod == m ? AppColors.ink : AppColors.paper,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                        side: BorderSide(color: _payMethod == m ? AppColors.ink : AppColors.line),
+                      ),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                        onTap: () => setState(() => _payMethod = m),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(_payIcons[m], size: 17, color: _payMethod == m ? AppColors.accent : AppColors.muted),
+                            const SizedBox(width: 7),
+                            Text(m,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: _payMethod == m ? AppColors.paper : AppColors.ink,
+                                )),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(color: AppColors.surfaceWarm, borderRadius: BorderRadius.circular(AppRadius.lg)),
+            child: Column(
+              children: [
+                _row('상품 금액', '${formatter.format(subtotal)}원'),
+                const SizedBox(height: 8),
+                _row('배송비', shipping == 0 ? '무료' : '${formatter.format(shipping)}원'),
+                const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Divider()),
+                Row(
+                  children: [
+                    const Expanded(child: Text('총 결제금액', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700))),
+                    Text('${formatter.format(total)}원', style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w700)),
+                  ],
                 ),
               ],
             ),
+          ),
+          const SizedBox(height: 14),
+          CheckboxListTile(
+            value: _agreed,
+            onChanged: (v) => setState(() => _agreed = v ?? false),
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            activeColor: AppColors.ink,
+            dense: true,
+            title: const Text('주문 내용을 확인했으며, 구매에 동의합니다.', style: TextStyle(fontSize: 12)),
           ),
           const SizedBox(height: 10),
-          Row(
-            children: ['일반배송', '빠른배송'].map((m) {
-              final sel = _deliveryMethod == m;
-              return Padding(
-                padding: const EdgeInsets.only(right: 10),
-                child: GestureDetector(
-                  onTap: () => setState(() => _deliveryMethod = m),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: sel ? Colors.black : Colors.white,
-                      border: Border.all(
-                        color: sel ? Colors.black : Colors.black26,
-                      ),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      m,
-                      style: TextStyle(
-                        color: sel ? Colors.white : Colors.black87,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            }).toList(),
-          ),
-
-          const Divider(height: 32, color: Colors.black12),
-
-          // ── 결제 수단 ──
-          _sectionTitle('결제 수단'),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: _payMethods.map((m) {
-              final sel = _payMethod == m;
-              return GestureDetector(
-                onTap: () => setState(() => _payMethod = m),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 18,
-                    vertical: 10,
-                  ),
-                  decoration: BoxDecoration(
-                    color: sel ? Colors.black : Colors.white,
-                    border: Border.all(
-                      color: sel ? Colors.black : Colors.black26,
-                    ),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    m,
-                    style: TextStyle(
-                      color: sel ? Colors.white : Colors.black87,
-                      fontSize: 13,
-                    ),
-                  ),
-                ),
-              );
-            }).toList(),
-          ),
-
-          const Divider(height: 32, color: Colors.black12),
-
-          // ── 금액 ──
-          _sectionTitle('결제 금액'),
-          const SizedBox(height: 12),
-          _row('상품금액', '${formatter.format(subtotal)}원'),
-          const SizedBox(height: 8),
-          _row('배송비', shipping == 0 ? '무료' : '${formatter.format(shipping)}원'),
-          const SizedBox(height: 8),
-          const Divider(height: 1, color: Colors.black12),
-          const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                '총 결제금액',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-              ),
-              Text(
-                '${formatter.format(total)}원',
-                style: const TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 24),
-
-          // ── 동의 ──
-          GestureDetector(
-            onTap: () => setState(() => _agreed = !_agreed),
-            child: Row(
-              children: [
-                Container(
-                  width: 22,
-                  height: 22,
-                  decoration: BoxDecoration(
-                    color: _agreed ? Colors.black : Colors.white,
-                    border: Border.all(
-                      color: _agreed ? Colors.black : Colors.grey[400]!,
-                    ),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: _agreed
-                      ? const Icon(Icons.check, color: Colors.white, size: 15)
-                      : null,
-                ),
-                const SizedBox(width: 10),
-                const Expanded(
-                  child: Text(
-                    '주문 내용을 확인했으며, 구매에 동의합니다.',
-                    style: TextStyle(fontSize: 13),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 28),
-
-          // ── 결제하기 ──
           SizedBox(
-            width: double.infinity,
-            height: 56,
+            height: 57,
             child: ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: _agreed ? Colors.black : Colors.grey[300],
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
+                textStyle: const TextStyle(fontFamily: 'NotoSansKR', fontSize: 15, fontWeight: FontWeight.w800),
               ),
               onPressed: _agreed
-                  ? () {
-                      Navigator.of(context).push(
+                  ? () => Navigator.of(context).push(
                         MaterialPageRoute(
                           builder: (_) => PaymentScreen(
                             payMethod: _payMethod,
@@ -5391,37 +5462,59 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                             onPlaceOrder: widget.onPlaceOrder,
                           ),
                         ),
-                      );
-                    }
+                      )
                   : null,
-              child: Text(
-                '${formatter.format(total)}원 결제하기',
-                style: TextStyle(
-                  color: _agreed ? Colors.white : Colors.grey[500],
-                  fontSize: 17,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
+              child: Text(_agreed ? '${formatter.format(total)}원 결제하기' : '구매 동의가 필요해요'),
             ),
           ),
-          const SizedBox(height: 20),
         ],
       ),
     );
   }
 
-  Widget _sectionTitle(String text) => Text(
-    text,
-    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-  );
+  /// 제목 + 내용 + 하단 구분선으로 이루어진 섹션
+  Widget _section(String title, Widget child) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 20),
+      padding: const EdgeInsets.only(bottom: 20),
+      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line))),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 12),
+          child,
+        ],
+      ),
+    );
+  }
+
+  Widget _choices(List<String> options, String value, ValueChanged<String> onSelect) {
+    return Wrap(
+      spacing: 7,
+      children: [
+        for (final o in options)
+          ChoiceChip(
+            label: Text(o),
+            selected: o == value,
+            showCheckmark: false,
+            onSelected: (_) => onSelect(o),
+            labelStyle: TextStyle(
+              fontSize: 12,
+              color: o == value ? AppColors.paper : AppColors.muted,
+              fontWeight: o == value ? FontWeight.w700 : FontWeight.w400,
+            ),
+          ),
+      ],
+    );
+  }
 
   Widget _row(String label, String value) => Row(
-    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-    children: [
-      Text(label, style: const TextStyle(fontSize: 14, color: Colors.grey)),
-      Text(value, style: const TextStyle(fontSize: 14)),
-    ],
-  );
+        children: [
+          Expanded(child: Text(label, style: const TextStyle(fontSize: 12, color: AppColors.muted))),
+          Text(value, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+        ],
+      );
 }
 
 // ============================================================
@@ -5529,25 +5622,9 @@ class _PaymentScreenState extends State<PaymentScreen> {
     return Stack(
       children: [
         Scaffold(
-          backgroundColor: Colors.white,
-          appBar: AppBar(
-            backgroundColor: Colors.white,
-            elevation: 0,
-            leading: IconButton(
-              icon: const Icon(Icons.arrow_back, color: Colors.black),
-              onPressed: () => Navigator.pop(context),
-            ),
-            title: Text(
-              widget.payMethod,
-              style: const TextStyle(
-                color: Colors.black,
-                fontSize: 18,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
+          appBar: AppBar(title: Text(widget.payMethod)),
           body: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.fromLTRB(22, 8, 22, 28),
             child: _buildPaymentUI(formatter),
           ),
         ),
@@ -5555,7 +5632,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
         // 결제 처리 중 오버레이
         if (_processing)
           Container(
-            color: Colors.black.withValues(alpha: 0.6),
+            color: AppColors.ink.withValues(alpha: 0.6),
             child: Center(
               child: Container(
                 padding: const EdgeInsets.symmetric(
@@ -5563,8 +5640,8 @@ class _PaymentScreenState extends State<PaymentScreen> {
                   vertical: 32,
                 ),
                 decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
+                  color: AppColors.paper,
+                  borderRadius: BorderRadius.circular(AppRadius.lg),
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -5573,7 +5650,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
                       width: 48,
                       height: 48,
                       child: CircularProgressIndicator(
-                        color: Colors.black,
+                        color: AppColors.accentStrong,
                         strokeWidth: 3,
                       ),
                     ),
@@ -5596,7 +5673,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
                     const SizedBox(height: 8),
                     const Text(
                       '잠시만 기다려주세요',
-                      style: TextStyle(fontSize: 13, color: Colors.grey),
+                      style: TextStyle(fontSize: 13, color: AppColors.muted),
                     ),
                   ],
                 ),
@@ -5635,19 +5712,15 @@ class _PaymentScreenState extends State<PaymentScreen> {
             height: 190,
             padding: const EdgeInsets.all(24),
             decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF1a1a1a), Color(0xFF3d3d3d)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
+              color: AppColors.ink,
+              gradient: const RadialGradient(
+                center: Alignment(1.15, -1.3),
+                radius: 0.75,
+                colors: [AppColors.accent, AppColors.accent, AppColors.ink],
+                stops: [0, 0.62, 0.63],
               ),
-              borderRadius: BorderRadius.circular(16),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.3),
-                  blurRadius: 20,
-                  offset: const Offset(0, 8),
-                ),
-              ],
+              borderRadius: BorderRadius.circular(AppRadius.xl),
+              boxShadow: kSoftShadow,
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -5659,19 +5732,12 @@ class _PaymentScreenState extends State<PaymentScreen> {
                     const Text(
                       'WEATHER STYLE',
                       style: TextStyle(
-                        color: Colors.white70,
+                        color: AppColors.onImageMuted,
                         fontSize: 12,
                         letterSpacing: 2,
                       ),
                     ),
-                    Container(
-                      width: 40,
-                      height: 26,
-                      decoration: BoxDecoration(
-                        color: Colors.amber,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                    ),
+                    const Icon(Icons.wb_sunny_outlined, color: AppColors.ink, size: 26),
                   ],
                 ),
                 // 카드 칩
@@ -5706,7 +5772,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
                               ? 'CARDHOLDER NAME'
                               : _cardNameCtrl.text.toUpperCase(),
                           style: const TextStyle(
-                            color: Colors.white70,
+                            color: AppColors.onImageMuted,
                             fontSize: 12,
                             letterSpacing: 1,
                           ),
@@ -5714,7 +5780,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
                         Text(
                           _expiryCtrl.text.isEmpty ? 'MM/YY' : _expiryCtrl.text,
                           style: const TextStyle(
-                            color: Colors.white70,
+                            color: AppColors.onImageMuted,
                             fontSize: 12,
                           ),
                         ),
@@ -5730,15 +5796,15 @@ class _PaymentScreenState extends State<PaymentScreen> {
 
           // 결제 금액
           Container(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(18),
             decoration: BoxDecoration(
-              color: Colors.grey[50],
-              borderRadius: BorderRadius.circular(8),
+              color: AppColors.surfaceWarm,
+              borderRadius: BorderRadius.circular(AppRadius.lg),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('결제 금액', style: TextStyle(color: Colors.grey)),
+                const Text('결제 금액', style: TextStyle(color: AppColors.muted, fontSize: 12)),
                 Text(
                   '${formatter.format(widget.totalAmount)}원',
                   style: const TextStyle(
@@ -5975,7 +6041,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
               const SizedBox(height: 4),
               const Text(
                 '네이버페이로 결제',
-                style: TextStyle(fontSize: 14, color: Colors.white70),
+                style: TextStyle(fontSize: 14, color: AppColors.onImageMuted),
               ),
             ],
           ),
@@ -6033,15 +6099,15 @@ class _PaymentScreenState extends State<PaymentScreen> {
         Container(
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
-            color: Colors.grey[50],
+            color: AppColors.surface,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.black12),
+            border: Border.all(color: AppColors.line),
           ),
           child: Column(
             children: [
               const Text(
                 '입금하실 금액',
-                style: TextStyle(fontSize: 13, color: Colors.grey),
+                style: TextStyle(fontSize: 13, color: AppColors.muted),
               ),
               const SizedBox(height: 8),
               Text(
@@ -6084,15 +6150,15 @@ class _PaymentScreenState extends State<PaymentScreen> {
         Container(
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
-            border: Border.all(color: Colors.black12),
+            border: Border.all(color: AppColors.line),
             borderRadius: BorderRadius.circular(12),
           ),
           child: Column(
             children: [
               _bankRow('은행', '신한은행'),
-              const Divider(height: 20, color: Colors.black12),
+              const Divider(height: 20, color: AppColors.line),
               _bankRow('계좌번호', '110-513-274839'),
-              const Divider(height: 20, color: Colors.black12),
+              const Divider(height: 20, color: AppColors.line),
               _bankRow('예금주', 'WeatherStyle'),
             ],
           ),
@@ -6124,15 +6190,15 @@ class _PaymentScreenState extends State<PaymentScreen> {
               SizedBox(height: 6),
               Text(
                 '• 입금자명과 주문자 이름이 다를 경우 확인이 지연될 수 있습니다.',
-                style: TextStyle(fontSize: 12, color: Colors.black54),
+                style: TextStyle(fontSize: 12, color: AppColors.muted),
               ),
               Text(
                 '• 기한 내 미입금 시 주문이 자동 취소됩니다.',
-                style: TextStyle(fontSize: 12, color: Colors.black54),
+                style: TextStyle(fontSize: 12, color: AppColors.muted),
               ),
               Text(
                 '• 입금 확인 후 상품 준비가 시작됩니다.',
-                style: TextStyle(fontSize: 12, color: Colors.black54),
+                style: TextStyle(fontSize: 12, color: AppColors.muted),
               ),
             ],
           ),
@@ -6152,23 +6218,14 @@ class _PaymentScreenState extends State<PaymentScreen> {
   }) {
     return SizedBox(
       width: double.infinity,
-      height: 56,
+      height: 57,
       child: ElevatedButton(
         style: ElevatedButton.styleFrom(
-          backgroundColor: Colors.black,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
+          textStyle: const TextStyle(fontFamily: 'NotoSansKR', fontSize: 15, fontWeight: FontWeight.w800),
         ),
         onPressed: onTap,
-        child: Text(
-          label ?? '${formatter.format(widget.totalAmount)}원 결제하기',
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 16,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
+        child: Text(label ?? '${formatter.format(widget.totalAmount)}원 결제하기'),
       ),
     );
   }
@@ -6177,45 +6234,22 @@ class _PaymentScreenState extends State<PaymentScreen> {
     padding: const EdgeInsets.only(bottom: 8),
     child: Text(
       text,
-      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.muted),
     ),
   );
 
-  InputDecoration _inputDecoration(String hint) => InputDecoration(
-    hintText: hint,
-    hintStyle: const TextStyle(color: Colors.grey, fontSize: 14),
-    filled: true,
-    fillColor: Colors.grey[100],
-    counterText: '',
-    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-    border: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(8),
-      borderSide: BorderSide.none,
-    ),
-    focusedBorder: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(8),
-      borderSide: const BorderSide(color: Colors.black54),
-    ),
-    errorBorder: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(8),
-      borderSide: const BorderSide(color: Colors.red),
-    ),
-    focusedErrorBorder: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(8),
-      borderSide: const BorderSide(color: Colors.red),
-    ),
-  );
+  /// 테마의 입력창 스타일(surface 배경·line 테두리·ink 포커스)을 그대로 쓰고 글자 수 표시만 숨긴다
+  InputDecoration _inputDecoration(String hint) => InputDecoration(hintText: hint, counterText: '');
 
   Widget _infoCard(IconData icon, String title, String desc) => Container(
     padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
-      color: Colors.grey[50],
-      borderRadius: BorderRadius.circular(10),
-      border: Border.all(color: Colors.black12),
+      color: AppColors.surface,
+      borderRadius: BorderRadius.circular(AppRadius.md),
     ),
     child: Row(
       children: [
-        Icon(icon, size: 24, color: Colors.black54),
+        Icon(icon, size: 24, color: AppColors.muted),
         const SizedBox(width: 14),
         Expanded(
           child: Column(
@@ -6231,7 +6265,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
               const SizedBox(height: 3),
               Text(
                 desc,
-                style: const TextStyle(fontSize: 12, color: Colors.grey),
+                style: const TextStyle(fontSize: 12, color: AppColors.muted),
               ),
             ],
           ),
@@ -6243,7 +6277,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
   Widget _bankRow(String label, String value) => Row(
     mainAxisAlignment: MainAxisAlignment.spaceBetween,
     children: [
-      Text(label, style: const TextStyle(fontSize: 13, color: Colors.grey)),
+      Text(label, style: const TextStyle(fontSize: 13, color: AppColors.muted)),
       Text(
         value,
         style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
@@ -6318,15 +6352,12 @@ class _PaymentSuccessScreenState extends State<PaymentSuccessScreen>
                 child: Container(
                   width: 100,
                   height: 100,
-                  decoration: const BoxDecoration(
-                    color: Colors.black,
-                    shape: BoxShape.circle,
+                  decoration: BoxDecoration(
+                    color: AppColors.accent,
+                    borderRadius: BorderRadius.circular(32),
+                    boxShadow: const [BoxShadow(color: Color(0x330284C7), blurRadius: 40, offset: Offset(0, 16))],
                   ),
-                  child: const Icon(
-                    Icons.check_rounded,
-                    color: Colors.white,
-                    size: 56,
-                  ),
+                  child: const Icon(Icons.check_rounded, color: AppColors.ink, size: 56),
                 ),
               ),
 
@@ -6336,20 +6367,14 @@ class _PaymentSuccessScreenState extends State<PaymentSuccessScreen>
                 opacity: _fadeAnim,
                 child: Column(
                   children: [
-                    const Text(
-                      '결제 완료!',
-                      style: TextStyle(
-                        fontSize: 28,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
+                    Text('결제가 완료됐어요', style: Theme.of(context).textTheme.headlineSmall),
                     const SizedBox(height: 8),
                     Text(
                       '${formatter.format(widget.totalAmount)}원이 ${widget.payMethod}로\n정상 결제되었습니다.',
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         fontSize: 15,
-                        color: Colors.grey,
+                        color: AppColors.muted,
                         height: 1.5,
                       ),
                     ),
@@ -6366,9 +6391,8 @@ class _PaymentSuccessScreenState extends State<PaymentSuccessScreen>
                   width: double.infinity,
                   padding: const EdgeInsets.all(20),
                   decoration: BoxDecoration(
-                    color: Colors.grey[50],
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: Colors.black12),
+                    color: AppColors.surfaceWarm,
+                    borderRadius: BorderRadius.circular(AppRadius.lg),
                   ),
                   child: Column(
                     children: [
@@ -6401,13 +6425,11 @@ class _PaymentSuccessScreenState extends State<PaymentSuccessScreen>
                   children: [
                     SizedBox(
                       width: double.infinity,
-                      height: 52,
+                      height: 57,
                       child: ElevatedButton(
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.black,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
+                          textStyle: const TextStyle(fontFamily: 'NotoSansKR', fontSize: 15, fontWeight: FontWeight.w800),
                         ),
                         onPressed: () {
                           // 마이페이지 주문/배송 조회로 이동
@@ -6416,14 +6438,7 @@ class _PaymentSuccessScreenState extends State<PaymentSuccessScreen>
                             context,
                           ).popUntil((route) => route.isFirst);
                         },
-                        child: const Text(
-                          '주문 내역 확인하기',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
+                        child: const Text('주문 내역 확인하기'),
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -6432,20 +6447,14 @@ class _PaymentSuccessScreenState extends State<PaymentSuccessScreen>
                       height: 52,
                       child: OutlinedButton(
                         style: OutlinedButton.styleFrom(
-                          side: const BorderSide(color: Colors.black26),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
                         ),
                         onPressed: () {
                           Navigator.of(
                             context,
                           ).popUntil((route) => route.isFirst);
                         },
-                        child: const Text(
-                          '계속 쇼핑하기',
-                          style: TextStyle(color: Colors.black87, fontSize: 16),
-                        ),
+                        child: const Text('계속 쇼핑하기', style: TextStyle(fontSize: 15)),
                       ),
                     ),
                   ],
@@ -6461,7 +6470,7 @@ class _PaymentSuccessScreenState extends State<PaymentSuccessScreen>
   Widget _successRow(String label, String value) => Row(
     mainAxisAlignment: MainAxisAlignment.spaceBetween,
     children: [
-      Text(label, style: const TextStyle(fontSize: 13, color: Colors.grey)),
+      Text(label, style: const TextStyle(fontSize: 13, color: AppColors.muted)),
       Text(
         value,
         style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
@@ -6517,35 +6526,16 @@ class OrderDetailScreen extends StatelessWidget {
     ];
 
     return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: Colors.black),
-          onPressed: () => Navigator.pop(context),
-        ),
-        title: const Text(
-          '주문 상세',
-          style: TextStyle(
-            color: Colors.black,
-            fontSize: 18,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ),
+      appBar: AppBar(title: const Text('주문 상세')),
       body: ListView(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.fromLTRB(22, 8, 22, 28),
         children: [
           // ── 주문 상태 헤더 ──
           Container(
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
-              color: order.statusColor.withValues(alpha: 0.08),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: order.statusColor.withValues(alpha: 0.3),
-              ),
+              color: AppColors.surfaceWarm,
+              borderRadius: BorderRadius.circular(AppRadius.lg),
             ),
             child: Row(
               children: [
@@ -6591,7 +6581,7 @@ class OrderDetailScreen extends StatelessWidget {
                             : '주문이 정상적으로 접수되었습니다.',
                         style: const TextStyle(
                           fontSize: 13,
-                          color: Colors.black54,
+                          color: AppColors.muted,
                         ),
                       ),
                     ],
@@ -6622,12 +6612,12 @@ class OrderDetailScreen extends StatelessWidget {
                           width: 24,
                           height: 24,
                           decoration: BoxDecoration(
-                            color: step.done ? Colors.black : Colors.grey[200],
+                            color: step.done ? AppColors.accentStrong : AppColors.line,
                             shape: BoxShape.circle,
                           ),
                           child: Icon(
                             step.done ? Icons.check : step.icon,
-                            color: step.done ? Colors.white : Colors.grey[400],
+                            color: step.done ? Colors.white : AppColors.subtle,
                             size: 13,
                           ),
                         ),
@@ -6636,8 +6626,8 @@ class OrderDetailScreen extends StatelessWidget {
                             child: Container(
                               width: 2,
                               color: i < order.status.index
-                                  ? Colors.black
-                                  : Colors.grey[200],
+                                  ? AppColors.accentStrong
+                                  : AppColors.line,
                             ),
                           ),
                       ],
@@ -6656,8 +6646,8 @@ class OrderDetailScreen extends StatelessWidget {
                               fontSize: 15,
                               fontWeight: FontWeight.bold,
                               color: step.done
-                                  ? Colors.black
-                                  : Colors.grey[400],
+                                  ? AppColors.ink
+                                  : AppColors.subtle,
                             ),
                           ),
                           const SizedBox(height: 3),
@@ -6666,8 +6656,8 @@ class OrderDetailScreen extends StatelessWidget {
                             style: TextStyle(
                               fontSize: 13,
                               color: step.done
-                                  ? Colors.black54
-                                  : Colors.grey[300],
+                                  ? AppColors.muted
+                                  : AppColors.line,
                             ),
                           ),
                           if (step.done) ...[
@@ -6676,7 +6666,7 @@ class OrderDetailScreen extends StatelessWidget {
                               DateFormat('yyyy.MM.dd HH:mm').format(step.date),
                               style: const TextStyle(
                                 fontSize: 11,
-                                color: Colors.grey,
+                                color: AppColors.muted,
                               ),
                             ),
                           ],
@@ -6690,7 +6680,7 @@ class OrderDetailScreen extends StatelessWidget {
           }),
 
           const SizedBox(height: 8),
-          const Divider(height: 32, color: Colors.black12),
+          const Divider(height: 32, color: AppColors.line),
 
           // ── 주문 정보 ──
           _sectionTitle('주문 정보'),
@@ -6710,7 +6700,7 @@ class OrderDetailScreen extends StatelessWidget {
             _infoRow('운송장번호', order.trackingNumber),
           ],
 
-          const Divider(height: 32, color: Colors.black12),
+          const Divider(height: 32, color: AppColors.line),
 
           // ── 주문 상품 ──
           _sectionTitle('주문 상품 (${order.items.length}개)'),
@@ -6730,10 +6720,10 @@ class OrderDetailScreen extends StatelessWidget {
                       errorBuilder: (_, _, _) => Container(
                         width: 72,
                         height: 72,
-                        color: Colors.grey[100],
+                        color: AppColors.surface,
                         child: const Icon(
                           Icons.image_not_supported_outlined,
-                          color: Colors.grey,
+                          color: AppColors.muted,
                         ),
                       ),
                     ),
@@ -6747,7 +6737,7 @@ class OrderDetailScreen extends StatelessWidget {
                           item.product.brand,
                           style: const TextStyle(
                             fontSize: 11,
-                            color: Colors.grey,
+                            color: AppColors.muted,
                           ),
                         ),
                         const SizedBox(height: 2),
@@ -6763,7 +6753,7 @@ class OrderDetailScreen extends StatelessWidget {
                           '사이즈: ${item.size} / 수량: ${item.quantity}',
                           style: const TextStyle(
                             fontSize: 12,
-                            color: Colors.grey,
+                            color: AppColors.muted,
                           ),
                         ),
                         const SizedBox(height: 4),
@@ -6782,7 +6772,7 @@ class OrderDetailScreen extends StatelessWidget {
             ),
           ),
 
-          const Divider(height: 32, color: Colors.black12),
+          const Divider(height: 32, color: AppColors.line),
 
           // ── 결제 금액 ──
           _sectionTitle('결제 금액'),
@@ -6799,7 +6789,7 @@ class OrderDetailScreen extends StatelessWidget {
                 : '${formatter.format(order.shippingFee)}원',
           ),
           const SizedBox(height: 8),
-          const Divider(height: 1, color: Colors.black12),
+          const Divider(height: 1, color: AppColors.line),
           const SizedBox(height: 8),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -6825,13 +6815,13 @@ class OrderDetailScreen extends StatelessWidget {
 
   Widget _sectionTitle(String text) => Text(
     text,
-    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+    style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700, letterSpacing: -0.5),
   );
 
   Widget _infoRow(String label, String value) => Row(
     mainAxisAlignment: MainAxisAlignment.spaceBetween,
     children: [
-      Text(label, style: const TextStyle(fontSize: 13, color: Colors.grey)),
+      Text(label, style: const TextStyle(fontSize: 13, color: AppColors.muted)),
       Flexible(
         child: Text(
           value,
@@ -6856,36 +6846,17 @@ class OrderListScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('주문/배송 조회'),
-        centerTitle: false,
-        backgroundColor: Colors.white,
-        foregroundColor: Colors.black,
-        elevation: 0,
-      ),
+      appBar: AppBar(title: const Text('주문 · 배송')),
       body: orders.isEmpty
-          ? Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.inventory_2_outlined,
-                    size: 64,
-                    color: Colors.grey[300],
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    '주문 내역이 없습니다.',
-                    style: TextStyle(
-                      fontSize: 16,
-                      color: Colors.grey[500],
-                    ),
-                  ),
-                ],
+          ? const Center(
+              child: EmptyState(
+                icon: Icons.inventory_2_outlined,
+                title: '주문 내역이 없어요',
+                message: '결제를 완료하면 이곳에서\n배송 상태를 확인할 수 있어요.',
               ),
             )
           : ListView.builder(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.fromLTRB(22, 8, 22, 28),
               itemCount: orders.length,
               itemBuilder: (context, index) {
                 final order = orders[orders.length - 1 - index];
@@ -6900,10 +6871,13 @@ class OrderListScreen extends StatelessWidget {
     final dateFormatter = DateFormat('yyyy.MM.dd');
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 12),
+      margin: const EdgeInsets.only(bottom: 10),
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        border: Border.all(color: Colors.black12),
-        borderRadius: BorderRadius.circular(8),
+        color: AppColors.paper,
+        border: Border.all(color: AppColors.line),
+        borderRadius: BorderRadius.circular(17),
+        boxShadow: kSoftShadow,
       ),
       child: InkWell(
         onTap: () {
@@ -6934,22 +6908,7 @@ class OrderListScreen extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: order.statusColor.withOpacity(0.2),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      order.statusText,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        color: order.statusColor,
-                      ),
-                    ),
-                  ),
+                  PillTag(order.statusText, background: order.statusColor.withValues(alpha: 0.12), foreground: order.statusColor),
                 ],
               ),
               const SizedBox(height: 8),
@@ -6960,19 +6919,19 @@ class OrderListScreen extends StatelessWidget {
                 children: [
                   Text(
                     '주문번호: ${order.id}',
-                    style: TextStyle(fontSize: 12, color: Colors.grey[600]),
+                    style: TextStyle(fontSize: 12, color: AppColors.muted),
                   ),
                 ],
               ),
               const SizedBox(height: 4),
               Text(
                 '주문일: ${dateFormatter.format(order.orderedAt)}',
-                style: TextStyle(fontSize: 12, color: Colors.grey[600]),
+                style: TextStyle(fontSize: 12, color: AppColors.muted),
               ),
               const SizedBox(height: 12),
 
               // 구분선
-              const Divider(height: 1, color: Colors.black12),
+              const Divider(height: 1, color: AppColors.line),
               const SizedBox(height: 12),
 
               // 총액
@@ -6981,7 +6940,7 @@ class OrderListScreen extends StatelessWidget {
                 children: [
                   const Text(
                     '총액',
-                    style: TextStyle(fontSize: 14, color: Colors.grey),
+                    style: TextStyle(fontSize: 14, color: AppColors.muted),
                   ),
                   Text(
                     '${formatter.format(order.totalPrice)}원',

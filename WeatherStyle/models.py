@@ -11,6 +11,7 @@ class User(Base):
     hashed_password = Column(String(255), nullable=False)
     age = Column(String(20), default="20대")
     style = Column(String(50), default="캐주얼")
+    gender = Column(String(10), nullable=True)          # "남성" / "여성" / None(선택 안 함) — AI 착장 이미지용
 
 
 class PromptTemplate(Base):

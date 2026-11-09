@@ -18,11 +18,12 @@ Weather/
 ├── WeatherStyle/              # Python FastAPI 백엔드
 │   ├── main.py                # 전체 엔드포인트 (단일 파일, ~2000줄)
 │   ├── database.py            # SQLAlchemy 엔진 / 세션 (SQLite 기본, DATABASE_URL 로 교체)
-│   ├── models.py              # ORM 모델 (User, ClosetItem, PromptTemplate)
+│   ├── models.py              # ORM 모델 (User(+gender), ClosetItem, PromptTemplate)
 │   ├── auth.py                # JWT 발급·검증, bcrypt 해싱
 │   ├── .env                   # 로컬 비밀값 (gitignore 대상)
 │   ├── .env.example           # 환경변수 템플릿 (커밋 대상, 값 비움)
 │   ├── run_local.ps1          # 로컬 실행 스크립트 (venv 자동 생성)
+│   ├── run_public.ps1         # 외부 공개 실행 (백엔드 + Cloudflare 임시 터널)
 │   ├── weatherstyle.db        # SQLite DB 파일 (gitignore 대상, 자동 생성)
 │   ├── uploads/closet/        # 옷장 이미지 저장소 (gitignore 대상)
 │   ├── venv/                  # Python 3.13 가상환경 (gitignore 대상)
@@ -52,8 +53,9 @@ Weather/
   (`export KEY="..."` 형태의 항목 금지).
 
 필요한 환경변수: `OWM_API_KEY`, `GEMINI_API_KEY`, `JWT_SECRET_KEY`
-선택: `DATABASE_URL` (비우면 SQLite 자동 사용),
-`PRODUCT_API_PROVIDER` + 공급원 키(예: `ELEVENST_API_KEY`) — 아래 '상품 공급원' 참고
+선택: `DATABASE_URL` (비우면 SQLite 자동 사용), `ADMIN_TOKEN` (비우면 `/admin/*` 전부 403),
+`PRODUCT_API_PROVIDER` + 공급원 키(예: `ELEVENST_API_KEY`) — 아래 '상품 공급원' 참고,
+`PREVIEW_PROVIDER`·`CF_ACCOUNT_ID`·`CF_API_TOKEN`·`PREVIEW_DAILY_LIMIT` 등 — 아래 'AI 착장 미리보기' 참고
 
 ## Commands
 
@@ -71,6 +73,20 @@ cp .env.example .env                       # 최초 1회, 실제 값 채우기
 ./venv/Scripts/python.exe -m uvicorn main:app --reload
 # 백엔드: http://127.0.0.1:8000   API 문서: /docs   웹 앱: /
 ```
+
+### 외부 공개 (배포)
+클라우드 대신 **이 PC + 터널**로 공개한다. `run_public.ps1` 은 Tailscale Funnel 고정 주소
+(`https://desktop-hcc1eis.tail698a6f.ts.net`)가 공개 DNS 에 등록돼 있으면 그 주소로, 아니면 Cloudflare 임시 터널로 공개한다.
+> Funnel 을 처음 켠 뒤 공개 DNS 기록이 생기기까지 수 시간 걸렸다(2026-10-14, tailscale#21502 류 증상). 전시 보드 QR 이 이 주소를 가리킨다.
+```powershell
+cd WeatherStyle
+.\run_public.ps1      # 백엔드를 띄우고 https://xxxx.trycloudflare.com 공개 주소를 출력
+```
+- 임시 터널은 실행할 때마다 공개 주소가 바뀐다. PC 가 켜져 있어야 하고, 창을 닫거나 Ctrl+C 하면 공개가 끝난다.
+- `cloudflared` 필요: `winget install --id Cloudflare.cloudflared -e`
+- 웹 앱은 localhost 가 아닌 주소로 열리면 **접속한 주소(origin)를 백엔드 주소로** 쓰므로(`_baseUrl`)
+  재빌드 없이 터널·LAN 주소에서 동작한다. Android APK 는 `--dart-define=API_BASE_URL=<공개주소>` 로 빌드.
+- 백엔드 코드를 바꿨다면 8000 포트의 기존 프로세스를 끄고 다시 실행할 것 (스크립트는 떠 있는 백엔드를 재사용한다).
 
 ### Flutter 앱 실행
 ```bash
@@ -196,33 +212,60 @@ rm -rf uploads/closet/*                    # 옷장 이미지까지 초기화
 | 옷장 | `POST /closet/upload`, `GET /closet`, `GET /image/{item_id}`, `PUT /closet/{item_id}`, `DELETE /closet/{item_id}` |
 | 추천 | `GET /recommend-smart`, `GET /recommend-outfit`, `GET /recommend-outfit-products` |
 | 쇼핑 | `GET /search/products` (오타 교정 포함), `GET /product-image` |
+| AI 착장 | `POST /outfit-preview` (생성, 유료), `GET /outfit-preview/{key}.jpg` (결과 이미지) |
 | 매장 | `GET /stores/nearby?city=성남&lat=..&lon=..` — 근처 의류 매장, 거리순 |
 | 관리자 | `GET·POST /admin/prompts`, `PUT /admin/prompts/{id}`, `PUT /admin/prompts/{id}/activate`, `DELETE /admin/prompts/{id}/deactivate`, `DELETE /admin/prompts/{id}`, `POST /admin/init-db` |
 
 인증이 필요한 엔드포인트는 `Authorization: Bearer <token>` 헤더를 받는다.
+관리자 엔드포인트(`/admin/*`)는 `X-Admin-Token: <ADMIN_TOKEN>` 헤더가 필요하며, `ADMIN_TOKEN` 이 비어 있으면 항상 403 이다.
+
+### AI 착장 미리보기 (`POST /outfit-preview`)
+홈의 "AI로 입어보기" 버튼을 누르면 추천 코디를 입은 가상 모델 이미지를 만든다. 로그인 사용자는 프로필의
+`gender`·`age`·`style` 이 요청값보다 우선한다. 생성 방식은 `PREVIEW_PROVIDER`(비우면 auto)로 고른다.
+- **cloudflare (기본, 무료):** 무료 Gemini 텍스트 모델(`gemini-2.5-flash`)이 상품 사진을 보고 옷을 영어로 묘사
+  (`_describe_outfit`) → Cloudflare Workers AI `flux-1-schnell` 이 그 묘사로 생성(`_flux_prompt`, 옷 목록을 프롬프트
+  맨 앞에 둬야 반영이 잘 됨) → 정사각형 결과를 3:4 로 자른다. `CF_ACCOUNT_ID`·`CF_API_TOKEN` 필요(무료 계정,
+  하루 1만 neuron ≈ 150장 내외). 상품 사진을 직접 입히는 게 아니라 **비슷한 코디를 그린 이미지**다.
+- **gemini (유료):** Gemini 이미지 모델(`PREVIEW_IMAGE_MODEL`)에 상품 사진을 참고 이미지로 넘긴다. 무료 등급은
+  이미지 할당량이 0 이라 429 — Google AI Studio 결제 연결이 필요하다.
+- 같은 코디(이미지 URL·성별·연령대·스타일·방식·프롬프트 버전)는 `uploads/previews/<sha1 24자>.jpg` 캐시를 재사용하고,
+  하루 새 생성 수는 `PREVIEW_DAILY_LIMIT`(기본 30)로 막는다. 프롬프트를 바꾸면 캐시 키의 버전(`"v3"`)을 올릴 것.
+- `users.gender` 는 나중에 추가된 컬럼이라 기동 시 없으면 `ALTER TABLE` 로 보강한다(`create_all` 은 컬럼을 추가하지 않음).
 
 ### `/recommend-smart` 응답 스키마
 ```json
 {
   "city": "Seongnam",
   "temperature": 15.3,
+  "feels_like": 14.8,
   "wind_speed": 2.1,
   "humidity": 62,
+  "pressure": 1014,
+  "visibility": 10000,
+  "air_quality": {"aqi": 2, "pm2_5": 12.4, "pm10": 20.1},
   "weather_status": "맑음",
   "user_profile": {"age": "20대", "style": "캐주얼"},
   "ai_recommendation": "오늘은 ..."
 }
 ```
+`visibility` 는 미터 단위, `air_quality` 는 OpenWeatherMap 대기오염 API(aqi 1~5) 결과이며 조회 실패 시 `null` 이다.
 
 ### Flutter 앱 구조 (`lib/main.dart` 단일 파일)
 - `_baseUrl` (파일 상단) — 모든 API 호출의 기준 URL. 기본값은 플랫폼별로 결정되고
   `--dart-define=API_BASE_URL=...` 로 덮어쓸 수 있다 (`const` 가 아니라 `final` 이다)
-- `WeatherStyleApp` — MaterialApp 루트, Pretendard 폰트, Material 3 테마
+- 디자인은 `UI_UX 개선 요청/` 시안을 따른다. 색은 `AppColors`(시안 `index.css` 의 `:root` 변수와 1:1),
+  반경은 `AppRadius`, 버튼·입력창·칩·스낵바 스타일은 `_buildAppTheme()` 에 모여 있다. 새 화면은 색을 직접
+  쓰지 말고 이 토큰과 공용 위젯(`PageHeader`, `SectionHeading`, `PillTag`, `EmptyState`, `ProductImage`,
+  `AppBottomNav`, `BrandMark`)을 쓸 것. 알림은 `SnackBar` 대신 `showAppToast()`
+- 폰트는 번들된 **Noto Sans KR**(`assets/fonts/`, 한글 11,172자+라틴·기호 서브셋). 웹은 첫 프레임 전에
+  `FontLoader` 로 미리 불러온다 (안 하면 한글이 잠깐 □ 로 보임)
+- `WeatherStyleApp` — MaterialApp 루트, Material 3 테마
 - `_AppScrollBehavior` — 웹/데스크톱에서 마우스 드래그 가로 스크롤 허용
-- `AuthWrapper` — 토큰 유무로 `LoginScreen` / `MainScreen` 분기. 토큰은 `shared_preferences` 에 저장
+- `AuthWrapper` — 스플래시(`SplashView`, 최소 1.4초)를 띄운 채 토큰을 확인하고 `MainScreen` 으로 전환한다.
+  비로그인도 홈·날씨·검색은 쓸 수 있고, 장바구니·마이 탭을 누르면 `LoginScreen` 을 띄운다. 토큰은 `shared_preferences` 에 저장
 - `MainScreen` (StatefulWidget) — 5탭 BottomNavigationBar + 공유 상태 보유
   - 탭 0 Home/OOTD: 실시간 날씨 + AI 추천 + 코디 카드
-  - 탭 1 Weather: 온도/풍속/습도 상세
+  - 탭 1 Weather: 기온·체감·습도·풍속·가시거리·기압 + 대기질 카드
   - 탭 2 Search: 상품 검색 (`/search/products`, 활성 공급원 경유)
   - 탭 3 Cart: 장바구니
   - 탭 4 MyPage: 프로필·주문내역 진입점

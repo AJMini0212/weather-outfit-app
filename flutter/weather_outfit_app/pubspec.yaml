@@ -62,6 +62,17 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
+  # Noto Sans KR (UI_UX 개선 시안과 동일한 서체). 한글 11,172자 + 라틴·기호만 남긴 서브셋
+  fonts:
+    - family: NotoSansKR
+      fonts:
+        - asset: assets/fonts/NotoSansKR-Regular.otf
+          weight: 400
+        - asset: assets/fonts/NotoSansKR-Medium.otf
+          weight: 500
+        - asset: assets/fonts/NotoSansKR-Bold.otf
+          weight: 700
+
   # To add assets to your application, add an assets section, like this:
   # assets:
   #   - images/a_dot_burr.jpeg

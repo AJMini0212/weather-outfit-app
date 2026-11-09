@@ -28,6 +28,13 @@ from auth import verify_password, hash_password, create_access_token, decode_tok
 try:
     Base.metadata.create_all(bind=engine)
     print("[DB] 테이블 생성 완료")
+    # create_all 은 기존 테이블에 새 컬럼을 추가하지 않으므로, 나중에 생긴 컬럼은 여기서 보강한다
+    from sqlalchemy import inspect as _sa_inspect, text as _sa_text
+    _user_cols = {c["name"] for c in _sa_inspect(engine).get_columns("users")}
+    if "gender" not in _user_cols:
+        with engine.begin() as _conn:
+            _conn.execute(_sa_text("ALTER TABLE users ADD COLUMN gender VARCHAR(10)"))
+        print("[DB] users.gender 컬럼 추가")
 except Exception as e:
     print(f"[DB] 테이블 생성 실패 (나중에 수동으로 생성): {e}")
 
@@ -63,6 +70,22 @@ for _name, _value in [
     if not _value:
         print(f"[ENV] 경고: {_name} 가 설정되지 않았습니다. .env 를 확인하세요.")
 
+# 관리자 API(/admin/*) 보호용 키. 비워 두면 관리자 API 는 항상 403 으로 막힌다
+# (외부 공개 시 누구나 프롬프트를 바꾸거나 지우지 못하게 하기 위함).
+ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "")
+if not ADMIN_TOKEN:
+    print("[ENV] 안내: ADMIN_TOKEN 이 없어 /admin 관리자 API 가 비활성화됩니다.")
+
+
+def require_admin(x_admin_token: Optional[str] = Header(None)):
+    """관리자 API 의존성. 요청 헤더 X-Admin-Token 이 ADMIN_TOKEN 과 같아야 통과한다."""
+    import secrets
+    if not ADMIN_TOKEN:
+        raise HTTPException(status_code=403, detail="관리자 API 가 비활성화되어 있습니다. (.env 의 ADMIN_TOKEN)")
+    if not x_admin_token or not secrets.compare_digest(x_admin_token, ADMIN_TOKEN):
+        raise HTTPException(status_code=403, detail="관리자 권한이 없습니다.")
+
+
 client = genai.Client(api_key=GEMINI_API_KEY)
 
 # 옷장 이미지 저장소 (로컬 파일시스템)
@@ -80,6 +103,7 @@ class RegisterRequest(BaseModel):
     name: str
     age: str = "20대"
     style: str = "캐주얼"
+    gender: Optional[str] = None  # "남성" / "여성" / None
 
 class LoginRequest(BaseModel):
     email: str
@@ -89,6 +113,7 @@ class ProfileUpdateRequest(BaseModel):
     name: Optional[str] = None
     age: Optional[str] = None
     style: Optional[str] = None
+    gender: Optional[str] = None  # "" 를 보내면 '선택 안 함'으로 지운다
 
 class PasswordChangeRequest(BaseModel):
     current_password: str
@@ -328,6 +353,23 @@ def get_current_user(
 
 # ── 인증 엔드포인트 ──────────────────────────────────────────────────────────
 
+_GENDERS = ("남성", "여성")
+
+
+def _normalize_gender(value: Optional[str]) -> Optional[str]:
+    return value if value in _GENDERS else None
+
+
+def _user_payload(user: User) -> dict:
+    return {
+        "name": user.name,
+        "email": user.email,
+        "age": user.age,
+        "style": user.style,
+        "gender": user.gender,
+    }
+
+
 @app.post("/auth/register")
 def register(req: RegisterRequest, db: Session = Depends(get_db)):
     try:
@@ -339,17 +381,12 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
             hashed_password=hash_password(req.password),
             age=req.age,
             style=req.style,
+            gender=_normalize_gender(req.gender),
         )
         db.add(user)
         db.commit()
         db.refresh(user)
-        return {
-            "token": create_access_token(user.id),
-            "name": user.name,
-            "email": user.email,
-            "age": user.age,
-            "style": user.style,
-        }
+        return {"token": create_access_token(user.id), **_user_payload(user)}
     except HTTPException:
         raise
     except Exception as e:
@@ -362,13 +399,7 @@ def login(req: LoginRequest, db: Session = Depends(get_db)):
         user = db.query(User).filter(User.email == req.email).first()
         if not user or not verify_password(req.password, user.hashed_password):
             raise HTTPException(status_code=401, detail="이메일 또는 비밀번호가 올바르지 않습니다.")
-        return {
-            "token": create_access_token(user.id),
-            "name": user.name,
-            "email": user.email,
-            "age": user.age,
-            "style": user.style,
-        }
+        return {"token": create_access_token(user.id), **_user_payload(user)}
     except HTTPException:
         raise
     except Exception as e:
@@ -377,12 +408,7 @@ def login(req: LoginRequest, db: Session = Depends(get_db)):
 
 @app.get("/auth/me")
 def get_me(current_user: User = Depends(get_current_user)):
-    return {
-        "name": current_user.name,
-        "email": current_user.email,
-        "age": current_user.age,
-        "style": current_user.style,
-    }
+    return _user_payload(current_user)
 
 @app.put("/auth/profile")
 def update_profile(
@@ -396,14 +422,11 @@ def update_profile(
         current_user.age = req.age
     if req.style is not None:
         current_user.style = req.style
+    if req.gender is not None:
+        current_user.gender = _normalize_gender(req.gender)
     db.commit()
     db.refresh(current_user)
-    return {
-        "name": current_user.name,
-        "email": current_user.email,
-        "age": current_user.age,
-        "style": current_user.style,
-    }
+    return _user_payload(current_user)
 
 
 @app.put("/auth/password")
@@ -885,7 +908,7 @@ def delete_closet_item(
 
 # ── 프롬프트 관리 엔드포인트 ─────────────────────────────────────────────────
 
-@app.get("/admin/prompts")
+@app.get("/admin/prompts", dependencies=[Depends(require_admin)])
 def list_prompts(db: Session = Depends(get_db)):
     """모든 프롬프트 템플릿 목록 조회"""
     prompts = db.query(PromptTemplate).order_by(PromptTemplate.created_at.desc()).all()
@@ -901,7 +924,7 @@ def list_prompts(db: Session = Depends(get_db)):
         "available_variables": PROMPT_VARIABLES,
     }
 
-@app.post("/admin/prompts")
+@app.post("/admin/prompts", dependencies=[Depends(require_admin)])
 def create_prompt(req: PromptCreateRequest, db: Session = Depends(get_db)):
     """새 프롬프트 템플릿 추가"""
     prompt = PromptTemplate(
@@ -914,7 +937,7 @@ def create_prompt(req: PromptCreateRequest, db: Session = Depends(get_db)):
     db.refresh(prompt)
     return {"id": prompt.id, "name": prompt.name, "is_active": prompt.is_active}
 
-@app.put("/admin/prompts/{prompt_id}")
+@app.put("/admin/prompts/{prompt_id}", dependencies=[Depends(require_admin)])
 def update_prompt(prompt_id: int, req: PromptUpdateRequest, db: Session = Depends(get_db)):
     """프롬프트 템플릿 내용 수정"""
     prompt = db.query(PromptTemplate).filter(PromptTemplate.id == prompt_id).first()
@@ -930,7 +953,7 @@ def update_prompt(prompt_id: int, req: PromptUpdateRequest, db: Session = Depend
     db.refresh(prompt)
     return {"id": prompt.id, "name": prompt.name, "template": prompt.template}
 
-@app.put("/admin/prompts/{prompt_id}/activate")
+@app.put("/admin/prompts/{prompt_id}/activate", dependencies=[Depends(require_admin)])
 def activate_prompt(prompt_id: int, db: Session = Depends(get_db)):
     """특정 템플릿을 활성화 (기존 활성 템플릿은 자동 비활성화)"""
     prompt = db.query(PromptTemplate).filter(PromptTemplate.id == prompt_id).first()
@@ -942,7 +965,7 @@ def activate_prompt(prompt_id: int, db: Session = Depends(get_db)):
     db.refresh(prompt)
     return {"id": prompt.id, "name": prompt.name, "is_active": prompt.is_active}
 
-@app.delete("/admin/prompts/{prompt_id}/deactivate")
+@app.delete("/admin/prompts/{prompt_id}/deactivate", dependencies=[Depends(require_admin)])
 def deactivate_prompt(prompt_id: int, db: Session = Depends(get_db)):
     """활성 템플릿 비활성화 (기본 폴백 프롬프트로 복귀)"""
     prompt = db.query(PromptTemplate).filter(PromptTemplate.id == prompt_id).first()
@@ -952,7 +975,7 @@ def deactivate_prompt(prompt_id: int, db: Session = Depends(get_db)):
     db.commit()
     return {"message": f"'{prompt.name}' 비활성화 완료. 기본 프롬프트로 복귀합니다."}
 
-@app.delete("/admin/prompts/{prompt_id}")
+@app.delete("/admin/prompts/{prompt_id}", dependencies=[Depends(require_admin)])
 def delete_prompt(prompt_id: int, db: Session = Depends(get_db)):
     """프롬프트 템플릿 삭제"""
     prompt = db.query(PromptTemplate).filter(PromptTemplate.id == prompt_id).first()
@@ -996,7 +1019,7 @@ def get_smart_weather_outfit(
     else:
         weather_url = f"http://api.openweathermap.org/data/2.5/weather?q={city}&appid={OWM_API_KEY}&units=metric&lang=kr"
 
-    response = requests.get(weather_url)
+    response = requests.get(weather_url, timeout=10)
     data = response.json()
 
     if response.status_code != 200:
@@ -1098,12 +1121,38 @@ def get_smart_weather_outfit(
     return {
         "city": city,
         "temperature": current_temp,
+        "feels_like": data["main"].get("feels_like"),
         "wind_speed": wind_speed,
         "humidity": humidity,
+        "pressure": data["main"].get("pressure"),
+        "visibility": data.get("visibility"),  # 미터 단위, 최대 10000
+        "air_quality": _fetch_air_quality(data.get("coord") or {}),
         "weather_status": weather_description,
         "user_profile": {"age": age, "style": style},
         "ai_recommendation": ai_recommendation,
     }
+
+
+def _fetch_air_quality(coord: dict) -> Optional[dict]:
+    """OpenWeatherMap 대기오염 API. aqi 는 1(좋음)~5(매우 나쁨) 등급이고 실패하면 None."""
+    lat, lon = coord.get("lat"), coord.get("lon")
+    if lat is None or lon is None or not OWM_API_KEY:
+        return None
+    try:
+        res = requests.get(
+            "http://api.openweathermap.org/data/2.5/air_pollution",
+            params={"lat": lat, "lon": lon, "appid": OWM_API_KEY},
+            timeout=5,
+        )
+        item = (res.json().get("list") or [{}])[0]
+        aqi = item.get("main", {}).get("aqi")
+        if aqi is None:
+            return None
+        return {"aqi": aqi, "pm2_5": item.get("components", {}).get("pm2_5"),
+                "pm10": item.get("components", {}).get("pm10")}
+    except Exception as e:
+        print(f"[대기질] 조회 실패: {e}")
+        return None
 
 
 # ── 옷 조합 추천 기능 ──────────────────────────────────────────────────────
@@ -1797,6 +1846,261 @@ async def proxy_image(url: str, w: int = 0):
         return {"error": f"이미지 로드 실패: {str(e)}"}
 
 
+# ── AI 착장 미리보기 이미지 (Gemini 이미지 생성) ─────────────────────────────
+# 추천 코디의 상품 이미지를 참고 이미지로 넘겨 "그 옷을 입은 가상 모델" 사진을 만든다.
+# 이미지 생성은 유료이므로: 같은 코디는 디스크 캐시를 재사용하고, 하루 생성 수를 제한한다.
+PREVIEW_DIR = os.path.join(os.path.dirname(__file__), "uploads", "previews")
+os.makedirs(PREVIEW_DIR, exist_ok=True)
+# 앞에서부터 시도하고 실패하면 다음 모델로 넘어간다 (쉼표로 구분)
+PREVIEW_MODELS = [m.strip() for m in os.getenv(
+    "PREVIEW_IMAGE_MODEL", "gemini-3.1-flash-image,gemini-2.5-flash-image").split(",") if m.strip()]
+PREVIEW_DAILY_LIMIT = int(os.getenv("PREVIEW_DAILY_LIMIT") or 30)
+_preview_client = genai.Client(api_key=GEMINI_API_KEY, http_options=types.HttpOptions(timeout=120_000))
+_PREVIEW_NAME_RE = re.compile(r"^[0-9a-f]{24}\.jpg$")
+
+_AGE_EN = {"10대": "late teens", "20대": "twenties", "30대": "thirties", "40대": "forties", "50대이상": "fifties"}
+_GENDER_EN = {"남성": "man", "여성": "woman"}
+
+
+# 생성 방식: cloudflare = Workers AI FLUX (무료, 글 설명으로 생성) / gemini = Gemini 이미지 모델 (유료, 상품 사진 반영)
+# auto(기본) 는 Cloudflare 자격증명이 있으면 cloudflare, 없으면 gemini.
+CF_ACCOUNT_ID = os.getenv("CF_ACCOUNT_ID", "")
+CF_API_TOKEN = os.getenv("CF_API_TOKEN", "")
+CF_IMAGE_MODEL = os.getenv("CF_IMAGE_MODEL") or "@cf/black-forest-labs/flux-1-schnell"
+_preview_provider_env = (os.getenv("PREVIEW_PROVIDER") or "auto").lower()
+PREVIEW_PROVIDER = (
+    _preview_provider_env if _preview_provider_env in ("cloudflare", "gemini")
+    else ("cloudflare" if CF_ACCOUNT_ID and CF_API_TOKEN else "gemini")
+)
+print(f"[착장 미리보기] 생성 방식: {PREVIEW_PROVIDER}")
+
+
+def _describe_outfit(refs: list[bytes], items: list[str]) -> str:
+    """상품 사진을 Gemini 텍스트 모델(무료 등급)로 보고 옷차림을 영어로 묘사한다.
+
+    FLUX 는 참고 이미지를 받지 못하므로, 색상·소재·핏을 글로 최대한 정확히 옮기는 단계다.
+    실패하면 상품명만으로 된 묘사를 돌려준다.
+    """
+    fallback = "; ".join(i for i in items if i)[:300]
+    try:
+        resp = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=[
+                "These are product photos of the clothing items in ONE outfit. "
+                "List each garment for an image-generation prompt, ordered outerwear, top, bottom, shoes, accessories. "
+                "For each write ONE short phrase: main color + pattern/material + fit + garment type "
+                "(e.g. 'brown leather bomber jacket'). Ignore people, faces, logos, text and backgrounds. "
+                "Answer in English on one line, phrases separated by semicolons, no other words. "
+                f"Item names (Korean, may help): {fallback}",
+                *[types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in refs],
+            ],
+        )
+        text = (resp.text or "").strip().replace("\n", " ")
+        return text[:500] or fallback
+    except Exception as e:
+        print(f"[착장 미리보기] 옷 묘사 실패, 상품명 사용: {str(e)[:200]}")
+        return fallback
+
+
+def _flux_prompt(outfit: str, req: "OutfitPreviewRequest", gender: Optional[str], age: str) -> str:
+    """FLUX 는 앞부분 단어를 가장 강하게 반영하므로 옷 목록을 맨 앞에 둔다."""
+    person = _GENDER_EN.get(gender, "person with a gender-neutral look")
+    items = [i.strip() for i in outfit.split(";") if i.strip()]
+    wearing = ", ".join(items) if items else outfit
+    weather = req.weather_status or ""
+    if req.temperature is not None:
+        weather = f"{round(req.temperature)}°C {weather}".strip()
+    return (
+        f"Full-length wide shot street fashion photo, whole body from head to shoes visible with space below the feet, "
+        f"of a Korean {person} in their {_AGE_EN.get(age, 'twenties')} wearing exactly: "
+        f"{wearing}. Every listed item clearly visible including the shoes, colors exactly as described. "
+        f"City sidewalk background, {weather or 'daylight'}, natural light, photorealistic, sharp focus. "
+        "No text, no letters, no logos, no watermark."
+    )
+
+
+def _cloudflare_generate(prompt: str) -> bytes:
+    """Cloudflare Workers AI 로 이미지를 생성해 바이트를 돌려준다 (실패 시 예외)."""
+    import base64
+    res = requests.post(
+        f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{CF_IMAGE_MODEL}",
+        headers={"Authorization": f"Bearer {CF_API_TOKEN}"},
+        json={"prompt": prompt[:2048], "steps": 8},
+        timeout=90,
+    )
+    if res.status_code == 429:
+        raise RuntimeError("429 Cloudflare 무료 사용량 초과")
+    body = res.json()
+    if not body.get("success"):
+        raise RuntimeError(f"Cloudflare 오류 {res.status_code}: {body.get('errors')}")
+    return base64.b64decode(body["result"]["image"])
+
+
+def _crop_to_portrait(data: bytes) -> Image.Image:
+    """정사각형 결과를 화면 비율(3:4)에 맞게 가운데를 잘라낸다."""
+    img = Image.open(io.BytesIO(data)).convert("RGB")
+    target_w = int(img.height * 3 / 4)
+    if img.width > target_w:
+        left = (img.width - target_w) // 2
+        img = img.crop((left, 0, left + target_w, img.height))
+    return img
+class OutfitPreviewRequest(BaseModel):
+    image_urls: list[str]               # 상품 이미지 (원본 URL 또는 /product-image?url=... 경로)
+    items: list[str] = []               # 상품명 — 프롬프트 보강용
+    temperature: Optional[float] = None
+    weather_status: str = ""
+    style: str = "캐주얼"
+    age: str = "20대"
+    gender: Optional[str] = None
+
+
+def _previews_made_today() -> int:
+    today = time.strftime("%Y-%m-%d")
+    return sum(
+        1 for f in os.listdir(PREVIEW_DIR)
+        if f.endswith(".jpg")
+        and time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(os.path.join(PREVIEW_DIR, f)))) == today
+    )
+
+
+def _source_image_url(u: str) -> Optional[str]:
+    """앱이 넘긴 값에서 실제 외부 이미지 URL 을 꺼낸다 (프록시 경로면 url 파라미터)."""
+    from urllib.parse import urlparse, parse_qs
+    if u.startswith("/product-image"):
+        u = (parse_qs(urlparse(u).query).get("url") or [""])[0]
+    return u if u.startswith(("http://", "https://")) else None
+
+
+def _download_reference(url: str) -> Optional[bytes]:
+    try:
+        res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+        res.raise_for_status()
+        img = Image.open(io.BytesIO(res.content)).convert("RGB")
+        img.thumbnail((640, 640), Image.LANCZOS)   # 토큰(비용) 절약
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=85)
+        return buf.getvalue()
+    except Exception as e:
+        print(f"[착장 미리보기] 참고 이미지 실패 {url[:80]}: {e}")
+        return None
+
+
+def _preview_prompt(req: OutfitPreviewRequest, gender: Optional[str], age: str, style: str) -> str:
+    person = _GENDER_EN.get(gender, "person with a gender-neutral look")
+    weather = []
+    if req.temperature is not None:
+        weather.append(f"{round(req.temperature)}°C")
+    if req.weather_status:
+        weather.append(req.weather_status)
+    items = ", ".join(i for i in req.items if i)[:400]
+    return (
+        f"Create one photorealistic full-body fashion photo of a single fictional Korean {person} "
+        f"in their {_AGE_EN.get(age, 'twenties')}, standing naturally on a city street. "
+        "The model wears ALL of the clothing items shown in the reference images together as one coordinated outfit, "
+        "reproducing each item's color, pattern, material and silhouette faithfully. "
+        "Use the reference images only for the garments: do not copy any person, face, text, logo, watermark "
+        "or background from them. "
+        + (f"Item names: {items}. " if items else "")
+        + (f"Weather: {', '.join(weather)} - make the scene and lighting match it. " if weather else "")
+        + f"Overall style: {style}. Vertical 3:4 framing, head to toe visible, natural soft light, "
+        "no text or graphics in the image."
+    )
+
+
+@app.post("/outfit-preview")
+def outfit_preview(
+    req: OutfitPreviewRequest,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """추천 코디를 입은 가상 모델 이미지를 생성해 /outfit-preview/<키>.jpg 경로로 돌려준다."""
+    gender, age, style = _normalize_gender(req.gender), req.age, req.style
+    # 로그인 사용자는 프로필 값을 우선 사용 (/recommend-smart 와 같은 규칙)
+    if authorization and authorization.startswith("Bearer "):
+        payload = decode_token(authorization.split(" ")[1])
+        user = db.query(User).filter(User.id == int(payload["sub"])).first() if payload else None
+        if user:
+            gender, age, style = user.gender, user.age or age, user.style or style
+
+    urls = [u for u in (_source_image_url(x) for x in req.image_urls) if u][:4]
+    if not urls:
+        raise HTTPException(status_code=400, detail="참고할 상품 이미지가 없습니다.")
+
+    key = hashlib.sha1(
+        json.dumps([sorted(urls), gender, age, style, PREVIEW_PROVIDER, "v3"], ensure_ascii=False).encode()
+    ).hexdigest()[:24]
+    name = f"{key}.jpg"
+    path = os.path.join(PREVIEW_DIR, name)
+    if os.path.exists(path):
+        return {"image_url": f"/outfit-preview/{name}", "cached": True}
+
+    if _previews_made_today() >= PREVIEW_DAILY_LIMIT:
+        raise HTTPException(status_code=429, detail="오늘 AI 착장 이미지 생성 한도를 모두 사용했어요. 내일 다시 시도해 주세요.")
+
+    refs = [b for b in (_download_reference(u) for u in urls) if b]
+    if not refs:
+        raise HTTPException(status_code=502, detail="상품 이미지를 불러오지 못했습니다.")
+
+    last_error = None
+    if PREVIEW_PROVIDER == "cloudflare":
+        try:
+            outfit = _describe_outfit(refs, req.items)
+            prompt = _flux_prompt(outfit, req, gender, age)
+            print(f"[착장 미리보기] Cloudflare {CF_IMAGE_MODEL} 생성 시작 — {outfit[:120]}")
+            img = _crop_to_portrait(_cloudflare_generate(prompt))
+            img.save(path, format="JPEG", quality=88)
+            print(f"[착장 미리보기] 저장 {name} ({img.width}x{img.height})")
+            return {"image_url": f"/outfit-preview/{name}", "cached": False, "model": CF_IMAGE_MODEL}
+        except Exception as e:
+            last_error = e
+            print(f"[착장 미리보기] Cloudflare 실패: {str(e)[:300]}")
+    else:
+        contents = [_preview_prompt(req, gender, age, style)] + [
+            types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in refs
+        ]
+        for model in PREVIEW_MODELS:
+            try:
+                print(f"[착장 미리보기] {model} 로 생성 시작 (참고 {len(refs)}장)")
+                resp = _preview_client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        response_modalities=["IMAGE"],
+                        image_config=types.ImageConfig(aspect_ratio="3:4"),
+                    ),
+                )
+                data = next(
+                    (p.inline_data.data for c in (resp.candidates or []) for p in (c.content.parts or [])
+                     if getattr(p, "inline_data", None) and p.inline_data.data),
+                    None,
+                )
+                if not data:
+                    raise RuntimeError("응답에 이미지가 없습니다")
+                img = Image.open(io.BytesIO(data)).convert("RGB")
+                img.save(path, format="JPEG", quality=88)
+                print(f"[착장 미리보기] 저장 {name} ({img.width}x{img.height})")
+                return {"image_url": f"/outfit-preview/{name}", "cached": False, "model": model}
+            except Exception as e:
+                last_error = e
+                print(f"[착장 미리보기] {model} 실패: {str(e)[:300]}")
+
+    msg = str(last_error)
+    if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
+        raise HTTPException(status_code=429, detail="AI 이미지 생성 사용량(할당량)을 초과했어요.")
+    raise HTTPException(status_code=502, detail="AI 이미지를 생성하지 못했어요.")
+
+
+@app.get("/outfit-preview/{name}")
+def outfit_preview_file(name: str):
+    if not _PREVIEW_NAME_RE.match(name):
+        raise HTTPException(status_code=404, detail="이미지를 찾을 수 없습니다.")
+    path = os.path.join(PREVIEW_DIR, name)
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="이미지를 찾을 수 없습니다.")
+    from fastapi.responses import FileResponse
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+
+
 # ── 근처 의류 매장 (네이버 지역 검색) ──────────────────────────────────────
 # 지역 검색은 쿼리당 최대 5건만 돌려주므로, 의류 관련 키워드 여러 개로 나눠 호출해
 # 중복을 제거하고 합친다. lat/lon 이 오면 거리순으로 정렬한다.
@@ -1944,7 +2248,7 @@ def stores_nearby(
 
 
 # ── 관리자 초기화 (한 번만 실행) ────────────────────────────────────────
-@app.post("/admin/init-db")
+@app.post("/admin/init-db", dependencies=[Depends(require_admin)])
 def init_database(db: Session = Depends(get_db)):
     try:
         Base.metadata.create_all(bind=engine)
